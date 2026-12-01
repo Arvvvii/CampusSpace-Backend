@@ -15,61 +15,60 @@ Dokumen ini menetapkan kontrak bersama agar kode Arvi, Marsha, dan Robithoh dapa
 - Gunakan `context.Context` pada operasi repository yang berinteraksi dengan database.
 - Jangan mengabaikan error; tangani atau teruskan dengan konteks yang memadai.
 
-## 2. Kontrak entity Room
+## 2. Kontrak Entity (Model)
 
-Lokasi: `app/model/room.go`
+Lokasi: `app/model/` (`room.go`, `user.go`, `booking.go`). Primary key memakai `int64`, dan tag `json` serta `db` memakai `snake_case`.
+
+### Room (`app/model/room.go`)
 
 ```go
-package model
-
-import "time"
-
 type Room struct {
-    ID        int64     `json:"id" db:"id"`
-    Code      string    `json:"code" db:"code"`
-    Name      string    `json:"name" db:"name"`
-    Building  string    `json:"building" db:"building"`
-    Capacity  int       `json:"capacity" db:"capacity"`
-    IsActive  bool      `json:"is_active" db:"is_active"`
-    CreatedAt time.Time `json:"created_at" db:"created_at"`
+	ID        int64     `json:"id" db:"id"`
+	Code      string    `json:"code" db:"code"`
+	Name      string    `json:"name" db:"name"`
+	Building  string    `json:"building" db:"building"`
+	Capacity  int       `json:"capacity" db:"capacity"`
+	IsActive  bool      `json:"is_active" db:"is_active"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
 }
 ```
 
-Struct request dapat dibuat terpisah bila dibutuhkan, tetapi field dan JSON name harus konsisten dengan `API_SPEC.md`. Jangan menambahkan field database yang belum disepakati.
+### User, Booking, BookingLog, & ApproverRoom (`app/model/user.go`, `app/model/booking.go`)
 
-## 3. Kontrak repository Room
+Kontrak field lintas repository–service yang disepakati untuk penyelesaian modul Booking/User:
 
-Lokasi: `app/repository/room_repository.go`
+- `User`: `ID`, `Name`, `Email`, `PasswordHash` (`json:"-" db:"password_hash"` — tidak boleh diekspos ke JSON), `Role`, `IsActive bool` (`json:"is_active" db:"is_active"`), `CreatedAt`.
+- `Booking`: `ID`, `UserID`, `RoomID`, `Purpose`, `StartTime`, `EndTime`, `Status`, `CreatedAt`, `UpdatedAt time.Time` (`json:"updated_at" db:"updated_at"`).
+- `BookingLog`: `ID`, `BookingID`, `ActorID`, `FromStatus *string`, `ToStatus string`, `Note *string`, `CreatedAt`.
+- `ApproverRoom`: `ID`, `ApproverID`, `RoomID`, `CreatedAt`.
+
+Struct request DTO terpisah (`CreateRoomRequest`, `UpdateRoomRequest`, `CreateBookingRequest`, `UpdateBookingStatusRequest`) harus konsisten dengan `API_SPEC.md`. Jangan menambahkan field database yang belum disepakati.
+
+## 3. Kontrak Repository
+
+Lokasi: `app/repository/` (`room_repository.go`, `user_repository.go`, `booking_repository.go`).
 
 ```go
-package repository
-
-import (
-    "context"
-
-    "github.com/Arvvvii/CampusSpace-Backend/app/model"
-)
-
 type RoomRepository interface {
-    Create(ctx context.Context, room *model.Room) error
-    GetAll(ctx context.Context) ([]model.Room, error)
-    GetByID(ctx context.Context, id int64) (*model.Room, error)
-    Update(ctx context.Context, room *model.Room) error
-    Deactivate(ctx context.Context, id int64) error
+	Create(ctx context.Context, room *model.Room) error
+	GetAll(ctx context.Context) ([]model.Room, error)
+	GetByID(ctx context.Context, id int64) (*model.Room, error)
+	Update(ctx context.Context, room *model.Room) error
+	Deactivate(ctx context.Context, id int64) error
 }
 ```
 
-Tanggung jawab:
+Kontrak tambahan untuk penyelesaian Booking/User:
+- `UserRepository`: `Create`, `GetByID`, `GetByEmail` (membaca & menyimpan `is_active` dan `role`, memetakan `ErrUserNotFound` & `ErrDuplicateEmail`).
+- `BookingRepository`: `CreateWithLock`, `GetByID`, `GetAll`, `GetByUserID`, `GetByRoomID`, `CheckAvailability`, `UpdateStatus`, `GetLogsByBookingID`, dan `IsApproverAssigned(ctx context.Context, approverID, roomID int64) (bool, error)`.
+- Operasi multi-query yang harus atomik (`CreateWithLock`, `UpdateStatus`) wajib berjalan dalam satu transaksi `BeginTx`/`Commit`/`Rollback` dan memetakan error DB (`sql.ErrNoRows`, `23505`, `23503`, `23514`) menjadi domain error yang dikenali service.
+
+Tanggung jawab & aturan repository:
 
 - Marsha membuat interface dan implementasi query PostgreSQL sesuai pembagian kerja.
-- Robithoh menggunakan kontrak interface tersebut pada service.
-- Jika nama method atau signature perlu diubah, koordinasikan sebelum mengubah implementasi.
-
-Aturan:
-
-- Repository tidak boleh mengimpor Fiber.
+- Robithoh menggunakan kontrak interface tersebut pada service; perubahan signature lintas layer harus dikoordinasikan sebelum mengubah implementasi.
+- Repository tidak boleh mengimpor Fiber dan tidak mengirim HTTP response.
 - Gunakan parameterized query; jangan menyisipkan input pengguna langsung ke string SQL.
-- Tangani kondisi record tidak ditemukan dan unique violation agar dapat dipetakan ke error aplikasi.
 - Jangan mengembalikan error database mentah ke client HTTP.
 
 ## 4. Business rules dan service
@@ -79,17 +78,19 @@ Aturan:
 - Validasi Room:
   - `code`, `name`, `building` tidak boleh kosong atau hanya spasi.
   - `capacity > 0`.
-- Unit test business rules tidak membutuhkan koneksi database atau HTTP request.
-- Service mengorkestrasi validasi dan pemanggilan repository.
+- Validasi & Business Rules Booking:
+  - `UserID > 0`, `RoomID > 0`, `Purpose` tidak kosong/spasi, `StartTime` & `EndTime` tidak bernilai zero (`!IsZero()`), dan `StartTime.Before(EndTime)`.
+  - `NewBookingService` menerima `(bookingRepo, userRepo, roomRepo)` untuk memeriksa user aktif, role (`student`, `approver`, `admin`), room aktif/eksistensi, kepemilikan cancel, dan `IsApproverAssigned`.
+- Unit test business rules tidak boleh bergantung pada PostgreSQL atau HTTP request (gunakan mock/fake repository).
 - Pola constructor/dependency injection mengikuti implementasi project yang disepakati; jangan membuat pola baru tanpa kebutuhan.
 
 ## 5. Route dan batas layer
 
-- Route Fiber berada di `route`.
-- `route/room.go` memetakan HTTP request ke service.
-- Secara rancangan, `route/route.go` dapat mendaftarkan route utama. Pada implementasi MVP saat ini, `main.go` mendaftarkan `route.RegisterRoomRoutes` secara langsung; `route/route.go` belum dibuat.
-- Jangan memindahkan business rules ke route.
-- Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`.
+- Route Fiber berada di `route/` (`route/room.go`, `route/booking.go`).
+- `route/room.go` dan `route/booking.go` memetakan HTTP request ke service menggunakan response envelope standar.
+- `main.go` melakukan dependency wiring dan mendaftarkan route (`RegisterRoomRoutes`, dan `RegisterBookingRoutes` setelah integrasi Booking selesai). `helper/response.go` dan `route/route.go` merupakan opsi perapihan struktur apabila disepakati tim sesuai Modul 4.
+- Jangan memindahkan business rules atau SQL ke route.
+- Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`. *(Catatan audit: penamaan internal struct `RoomHandler`/`BookingHandler` pada implementasi existing sebaiknya tidak dijadikan pola baru dan dapat dirapikan bila tim sepakat).*
 - Repository dan business rules tidak boleh bergantung pada Fiber context.
 
 ## 6. Standard JSON response envelope
@@ -127,6 +128,8 @@ Pemetaan status:
 - Gunakan query parameterized.
 - Gunakan transaksi untuk operasi multi-query yang harus atomik.
 - Implementasi saat ini menggunakan `database/sql` dengan driver PostgreSQL `github.com/jackc/pgx/v5/stdlib` (pgx v5). Koneksi dan connection pool dikelola di `database/postgres.go`.
+- **Keamanan Integration Test DB:** Integration test PostgreSQL wajib memakai database uji terpisah (`campus_space_test` jika `TEST_DB_NAME` kosong, atau gagal dengan pesan aman); jangan pernah default ke database development (`campus_space`).
+- **Persetujuan Dependency:** Jangan menambahkan dependency baru pada `go.mod` tanpa persetujuan Arvi (Git Master). Dependency JWT/crypto maupun Redis/Asynq **tidak** boleh ditambahkan selama fitur terkait masih *future scope*.
 
 ## 8. Error handling
 
@@ -141,13 +144,20 @@ Sebelum commit:
 
 ```bash
 gofmt -w <file-go-yang-diubah>
-go test ./...
+go vet ./...
+go test -count=1 ./...
 go build ./...
 git diff --check
 git status
 ```
 
-Jalankan perintah yang relevan. Jika test membutuhkan PostgreSQL yang belum tersedia, laporkan bahwa test integrasi belum dijalankan; jangan mengklaim semuanya lulus.
+Untuk menjalankan integration test PostgreSQL (pastikan database uji `campus_space_test` terpisah dari development):
+
+```bash
+TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
+```
+
+*(Catatan: jangan memindahkan file test ke folder lain secara massal tanpa koordinasi dengan anggota tim agar tidak memicu konflik PR).* Jalankan perintah yang relevan; jika database test belum tersedia, laporkan bahwa test integrasi belum dijalankan dan jangan mengklaim semuanya lulus.
 
 ## 10. Aturan perubahan kontrak
 

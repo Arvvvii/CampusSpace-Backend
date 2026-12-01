@@ -48,19 +48,19 @@ CampusSpace adalah layanan backend REST API menggunakan **Go**, **Fiber v2**, da
 
 | Kode | Nama Kebutuhan | Spesifikasi yang Dapat Diuji | Status |
 |---|---|---|---|
-| **FR-01** | Health Check API | `GET /` mengembalikan HTTP `200` dengan JSON envelope berisi `service` dan `version`. | Sudah berjalan |
-| **FR-02** | Tambah Ruangan | `POST /rooms/` menyimpan ruangan baru dengan `code` unik, `capacity > 0`, `is_active = true`, mengembalikan `201`. | Sudah berjalan |
-| **FR-03** | Daftar & Detail Ruangan | `GET /rooms/` mengembalikan array ruangan (`200`); `GET /rooms/:id` mengembalikan objek ruangan (`200`) atau `404` bila tidak ditemukan. | Sudah berjalan |
-| **FR-04** | Perbarui & Nonaktifkan Ruangan | `PUT /rooms/:id` memperbarui seluruh field (`200`); `DELETE /rooms/:id` mengubah `is_active = false` (`200`, row tetap ada di DB). | Sudah berjalan |
-| **FR-05** | Cek Ketersediaan Ruangan | `GET /bookings/availability?room_id&start_time&end_time` mengembalikan `available: false` jika ada booking `pending`/`approved` overlap, `404` bila room hilang, `409` bila room nonaktif. | Sudah berjalan |
-| **FR-06** | Pengajuan Booking | `POST /bookings/` oleh `student` aktif ke `room` aktif menghasilkan booking baru berstatus `pending`, `updated_at` terisi, dan 1 row *initial log* di `booking_logs` dalam 1 transaksi (`201`). | Sudah berjalan |
-| **FR-07** | Pencegahan Bentrok Jadwal | `POST /bookings/` menolak pengajuan yang overlap dengan booking `pending`/`approved` (`409`), dan mengizinkan slot yang bersentuhan di batas waktu atau overlap dengan `rejected`/`cancelled`. | Sudah berjalan |
-| **FR-08** | Persetujuan & Penolakan Booking | `PATCH /bookings/:id/status` oleh `approver` aktif yang terdaftar di `approver_rooms` dapat mengubah `pending → approved` atau `pending → rejected` (`200`). | Sudah berjalan |
-| **FR-09** | Pembatalan Booking | `PATCH /bookings/:id/status` oleh `student` aktif pemilik booking dapat mengubah `pending → cancelled` atau `approved → cancelled` (`200`). | Sudah berjalan |
-| **FR-10** | Proteksi Status Terminal | Perubahan dari status `rejected` atau `cancelled` ke status apa pun ditolak dengan `409 Conflict`. | Sudah berjalan |
-| **FR-11** | Daftar, Filter, Detail, & Audit Log | `GET /bookings/` mendukung filter `?user_id=` atau `?room_id=` (invalid filter → `400`); `GET /bookings/:id` dan `GET /bookings/:id/logs` mengembalikan detail/log (`200`) atau `404` bila ID tidak ada. | Sudah berjalan |
-| **FR-12** | Idempotency pada `POST /bookings/` | Setelah fitur diterapkan, header `Idempotency-Key` wajib dikirim (`400 Bad Request` bila kosong). Request berulang dengan key dan payload ternormalisasi sama (dalam TTL 24 jam) mengembalikan status & `response_body` tersimpan tanpa booking baru; key sama dengan payload berbeda mengembalikan `409 Conflict`. *(Sebelum implementasi, endpoint mengikuti perilaku aktual).* | **Rancangan target** |
-| **FR-13** | Autentikasi & Manajemen User/Approver | Endpoint registrasi/login (JWT), middleware validasi token ke request context, serta CRUD user & `approver_rooms`. | **Rancangan target** |
+| **FR-01** | Health Check API | `GET /` mengembalikan HTTP `200` dengan JSON envelope berisi `service` dan `version`. | Sudah terintegrasi di `main` |
+| **FR-02** | Tambah Ruangan | `POST /rooms/` menyimpan ruangan baru dengan `code` unik, `capacity > 0`, `is_active = true`, mengembalikan `201`. | Sudah terintegrasi di `main` |
+| **FR-03** | Daftar & Detail Ruangan | `GET /rooms/` mengembalikan array ruangan (`200`); `GET /rooms/:id` mengembalikan objek ruangan (`200`) atau `404` bila tidak ditemukan. | Sudah terintegrasi di `main` |
+| **FR-04** | Perbarui & Nonaktifkan Ruangan | `PUT /rooms/:id` memperbarui seluruh field (`200`); `DELETE /rooms/:id` mengubah `is_active = false` (`200`, row tetap ada di DB). | Sudah terintegrasi di `main` |
+| **FR-05** | Cek Ketersediaan Ruangan | `GET /bookings/availability?room_id&start_time&end_time` mengembalikan `available: false` jika ada booking `pending`/`approved` overlap, `404` bila room hilang, `409` bila room nonaktif. | Dalam proses integrasi & perbaikan *(belum aktif di `main.go`)* |
+| **FR-06** | Pengajuan Booking | `POST /bookings/` oleh `student` aktif ke `room` aktif menghasilkan booking baru berstatus `pending`, `updated_at` terisi, dan 1 row *initial log* di `booking_logs` dalam 1 transaksi (`201`). | Dalam proses integrasi & perbaikan *(RBAC, `is_active`, `updated_at`, wiring `main.go`)* |
+| **FR-07** | Pencegahan Bentrok Jadwal | `POST /bookings/` menolak pengajuan yang overlap dengan booking `pending`/`approved` (`409`), dan mengizinkan slot yang bersentuhan di batas waktu atau overlap dengan `rejected`/`cancelled`. | Dalam proses integrasi & verifikasi *(logika dasar ada di repo, belum aktif di `main.go`)* |
+| **FR-08** | Persetujuan & Penolakan Booking | `PATCH /bookings/:id/status` oleh `approver` aktif yang terdaftar di `approver_rooms` dapat mengubah `pending → approved` atau `pending → rejected` (`200`). | Dalam proses integrasi & perbaikan *(butuh `approver_rooms`, RBAC, & mapping `409`)* |
+| **FR-09** | Pembatalan Booking | `PATCH /bookings/:id/status` oleh `student` aktif pemilik booking dapat mengubah `pending → cancelled` atau `approved → cancelled` (`200`). | Dalam proses integrasi & perbaikan *(butuh validasi kepemilikan & role)* |
+| **FR-10** | Proteksi Status Terminal | Perubahan dari status `rejected` atau `cancelled` ke status apa pun ditolak dengan `409 Conflict`. | Dalam proses integrasi & perbaikan *(sudah di repo; route perlu mapping `409`)* |
+| **FR-11** | Daftar, Filter, Detail, & Audit Log | `GET /bookings/` mendukung filter `?user_id=` atau `?room_id=` (invalid filter → `400`); `GET /bookings/:id` dan `GET /bookings/:id/logs` mengembalikan detail/log (`200`) atau `404` bila ID tidak ada. | Dalam proses integrasi & perbaikan *(butuh strict filter `400` & cek `404` logs)* |
+| **FR-12** | Idempotency pada `POST /bookings/` | Setelah fitur diterapkan, header `Idempotency-Key` wajib dikirim (`400 Bad Request` bila kosong). Request berulang dengan key dan payload ternormalisasi sama (dalam TTL 24 jam) mengembalikan status & `response_body` tersimpan tanpa booking baru; key sama dengan payload berbeda mengembalikan `409 Conflict`. *(Dikerjakan setelah Booking selesai & terintegrasi di `main`)*. | **Rancangan target** *(belum diimplementasikan)* |
+| **FR-13** | Autentikasi & Manajemen User/Approver | Endpoint registrasi/login (JWT), middleware validasi token ke request context, serta CRUD user & `approver_rooms`. | **Future scope** *(di luar prioritas finalisasi)* |
 
 ---
 
@@ -68,27 +68,28 @@ CampusSpace adalah layanan backend REST API menggunakan **Go**, **Fiber v2**, da
 
 | Kode | Kategori | Spesifikasi Terukur | Status |
 |---|---|---|---|
-| **NFR-01** | Konkurensi | Dua request `POST /bookings/` bersamaan pada `room_id` dan slot sama hanya meloloskan tepat 1 booking (`201`) dan menolak yang lain (`409`) menggunakan `SELECT ... FOR UPDATE`. | Sudah berjalan & teruji |
-| **NFR-02** | Atomisitas Transaksi | Jika penulisan `booking_logs` gagal saat `CreateWithLock` atau `UpdateStatus`, seluruh perubahan pada tabel `bookings` di-*rollback* (`0` perubahan parsial). | Sudah berjalan & teruji |
-| **NFR-03** | Keamanan Query & Rahasia | 100% query SQL menggunakan *parameterized query* (`$1`, `$2`, ...); field `password_hash` memiliki tag `json:"-"` dan tidak muncul di response JSON; kredensial dimuat dari environment variable. | Sudah berjalan |
-| **NFR-04** | Keamanan Response Error | Error internal PostgreSQL/stack trace tidak pernah dikirim pada field `message` atau `errors` HTTP response (hanya mengembalikan pesan generik aman dengan status `500`). | Sudah berjalan |
-| **NFR-05** | Connection Pool & Index | Koneksi PostgreSQL membatasi `MaxOpenConns = 25`, `MaxIdleConns = 5`, `ConnMaxLifetime = 30m`, `ConnMaxIdleTime = 5m`, serta memiliki indeks pada `(room_id, status, start_time, end_time)`. | Sudah berjalan |
-| **NFR-06** | Keterbacaan & Arsitektur | Kode mematuhi Clean Architecture Modul 4 (`model`, `repository`, `service`, `route`) tanpa folder `controller`/`handler`/`usecase`/`delivery` dan lulus `gofmt`. | Sudah berjalan |
-| **NFR-07** | Keandalan Idempotency | Tabel `idempotency_keys` memakai `UNIQUE (user_id, endpoint, idempotency_key)`, SHA-256 `request_hash` payload ternormalisasi, TTL **24 jam**, pembersihan/penggantian aman saat request baru memeriksa key, transaksi PostgreSQL atomik tanpa menyimpan response sebelum commit, dan tanpa Redis/worker/scheduler khusus. | **Rancangan target** |
+| **NFR-01** | Konkurensi | Dua request `POST /bookings/` bersamaan pada `room_id` dan slot sama hanya meloloskan tepat 1 booking (`201`) dan menolak yang lain (`409`) menggunakan `SELECT ... FOR UPDATE`. | Implementasi dasar ada di repo *(perlu verifikasi pada DB test `campus_space_test`)* |
+| **NFR-02** | Atomisitas Transaksi | Jika penulisan `booking_logs` gagal saat `CreateWithLock` atau `UpdateStatus`, seluruh perubahan pada tabel `bookings` di-*rollback* (`0` perubahan parsial). | Implementasi dasar ada di repo *(perlu verifikasi pada DB test `campus_space_test`)* |
+| **NFR-03** | Keamanan Query & Rahasia | 100% query SQL menggunakan *parameterized query* (`$1`, `$2`, ...); field `password_hash` memiliki tag `json:"-"` dan tidak muncul di response JSON; kredensial dimuat dari environment variable. | Sudah berjalan pada kode aktual |
+| **NFR-04** | Keamanan Response Error | Error internal PostgreSQL/stack trace tidak pernah dikirim pada field `message` atau `errors` HTTP response (hanya mengembalikan pesan generik aman dengan status `500`). | Sudah berjalan *(perlu perbaikan mapping error FK/status di `route/booking.go` agar tidak jatuh ke `500`)* |
+| **NFR-05** | Connection Pool & Index | Koneksi PostgreSQL membatasi `MaxOpenConns = 25`, `MaxIdleConns = 5`, `ConnMaxLifetime = 30m`, `ConnMaxIdleTime = 5m`, serta memiliki indeks pada `(room_id, status, start_time, end_time)`. | Pool sudah berjalan; indeks komposit dalam proses penambahan di migration `003` |
+| **NFR-06** | Keterbacaan & Arsitektur | Kode mematuhi Clean Architecture Modul 4 (`model`, `repository`, `service`, `route`) tanpa folder `controller`/`handler`/`usecase`/`delivery` dan lulus `gofmt`. | Sesuai struktur package *(penamaan `RoomHandler`/`BookingHandler` perlu catatan)* |
+| **NFR-07** | Keandalan Idempotency | Tabel `idempotency_keys` memakai `UNIQUE (user_id, endpoint, idempotency_key)`, SHA-256 `request_hash` payload ternormalisasi, TTL **24 jam**, pembersihan/penggantian aman saat request baru memeriksa key, transaksi PostgreSQL atomik tanpa menyimpan response sebelum commit, dan tanpa Redis/worker/scheduler khusus. | **Rancangan target** *(fase setelah Booking selesai)* |
 
 ---
 
 ## 6. Kebutuhan Database
 
-1. **Tabel Aktual (Sudah Ada di `migrations/001`–`004`):**
-   - `rooms` (`id`, `code` UNIQUE, `name`, `building`, `capacity > 0`, `is_active`, `created_at`).
-   - `users` (`id`, `name`, `email` UNIQUE, `password_hash`, `role` IN `('student','approver','admin')`, `is_active`, `created_at`).
-   - `bookings` (`id`, `user_id` FK, `room_id` FK, `purpose`, `start_time`, `end_time`, `status` IN `('pending','approved','rejected','cancelled')`, `created_at`, `updated_at`, `CHECK (start_time < end_time)`).
-   - `booking_logs` (`id`, `booking_id` FK, `actor_id` FK, `from_status`, `to_status`, `note`, `created_at`).
-   - `approver_rooms` (`id`, `approver_id` FK, `room_id` FK, `created_at`, `UNIQUE (approver_id, room_id)`).
-2. **Tabel Rancangan Target (Belum Dimigrasi):**
-   - `idempotency_keys` (lihat rancangan detail di `docs/ARCHITECTURE.md` Bagian 5.3).
-   - `outbox_events` *(future scope notifikasi asynchronous)*.
+1. **Tabel yang Sudah Ada di `migrations/001`–`003` saat ini (`main`):**
+   - `rooms` (`id`, `code` UNIQUE, `name`, `building`, `capacity > 0`, `is_active`, `created_at`) — *sudah lengkap di `001`*.
+   - `users` (`id`, `name`, `email` UNIQUE, `password_hash`, `role` IN `('student','approver','admin')`, `created_at`) — *sedang dilengkapi kolom `is_active` pada `002`*.
+   - `bookings` (`id`, `user_id` FK, `room_id` FK, `purpose`, `start_time`, `end_time`, `status` IN `('pending','approved','rejected','cancelled')`, `created_at`, `CHECK (start_time < end_time)`) — *sedang dilengkapi `updated_at` & index komposit `(room_id, status, start_time, end_time)` pada `003`*.
+   - `booking_logs` (`id`, `booking_id` FK, `actor_id` FK, `from_status`, `to_status`, `note`, `created_at`) — *sudah ada di `003`*.
+2. **Tabel Prioritas Penyelesaian Modul Booking (Sedang Dikerjakan Marsha):**
+   - `approver_rooms` (`id`, `approver_id` FK, `room_id` FK, `created_at`, `UNIQUE (approver_id, room_id)`) — *migration `004_create_approver_rooms_table.sql`*.
+3. **Tabel Rancangan Target (Belum Dimigrasi):**
+   - `idempotency_keys` (target fase berikutnya setelah Booking selesai; lihat `docs/ARCHITECTURE.md` Bagian 5.3).
+   - `outbox_events` *(future scope di luar prioritas finalisasi)*.
 
 ---
 
@@ -113,11 +114,11 @@ CampusSpace adalah layanan backend REST API menggunakan **Go**, **Fiber v2**, da
 
 ## 8. Kriteria Penerimaan Fitur (*Acceptance Criteria*)
 
-1. `go test ./...` lulus untuk seluruh unit test `tests/unit/service` dan package lainnya.
-2. `TEST_DB_NAME=campus_space_test go test -tags=integration ./tests/integration/repository -v` lulus 100% terhadap `campus_space_test` (mencakup CRUD, concurrency `FOR UPDATE`, rollback atomik `CreateWithLock` & `UpdateStatus`, `updated_at`, dan `approver_rooms`).
-3. `TEST_DB_NAME=campus_space_test go test -tags=integration ./tests/integration/route -v` lulus 100% untuk pengujian end-to-end Rooms, Bookings, dan RBAC terhadap `campus_space_test`.
-4. `go build ./...` berhasil tanpa error kompilasi.
-5. Untuk fitur target **Idempotency-Key** (setelah diimplementasikan), minimal lulus seluruh **8 skenario uji berikut**:
+1. `go test -count=1 ./...` lulus untuk seluruh unit test `app/service` dan package tanpa tag integrasi.
+2. `TEST_DB_NAME=campus_space_test go test -tags=integration ./app/repository -v` (atau path folder test yang disepakati tim setelah integrasi) lulus 100% terhadap `campus_space_test` (mencakup CRUD, user aktif/nonaktif, concurrency `FOR UPDATE`, rollback atomik `CreateWithLock` & `UpdateStatus`, `updated_at`, dan `approver_rooms`).
+3. End-to-end / route test untuk Rooms, Bookings, dan RBAC lulus 100% terhadap `campus_space_test`.
+4. `go build ./...` dan `go vet ./...` berhasil tanpa error.
+5. Untuk fitur target **Idempotency-Key** *(fase setelah Booking selesai)*, minimal lulus seluruh **8 skenario uji berikut**:
    1) Request pertama dengan key baru berhasil membuat tepat 1 booking (`201 Created`).
    2) Retry dengan key dan payload sama mengembalikan status & response body yang sama tanpa booking duplikat.
    3) Key sama dengan payload berbeda menghasilkan `409 Conflict`.
