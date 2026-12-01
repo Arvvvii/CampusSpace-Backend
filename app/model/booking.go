@@ -12,6 +12,7 @@ type Booking struct {
 	EndTime   time.Time `json:"end_time" db:"end_time"`
 	Status    string    `json:"status" db:"status"`
 	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // BookingLog merepresentasikan catatan riwayat perubahan status reservasi.
@@ -22,6 +23,14 @@ type BookingLog struct {
 	FromStatus *string   `json:"from_status" db:"from_status"`
 	ToStatus   string    `json:"to_status" db:"to_status"`
 	Note       *string   `json:"note" db:"note"`
+	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+}
+
+// ApproverRoom merepresentasikan relasi penugasan approver pada suatu ruangan.
+type ApproverRoom struct {
+	ID         int64     `json:"id" db:"id"`
+	ApproverID int64     `json:"approver_id" db:"approver_id"`
+	RoomID     int64     `json:"room_id" db:"room_id"`
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
 }
 
