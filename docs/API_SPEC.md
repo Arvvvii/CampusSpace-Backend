@@ -6,9 +6,11 @@ API_SPEC.md — Spesifikasi REST API CampusSpace
 - Base URL pengembangan: `http://localhost:3000`
 - Content-Type request/response: `application/json`
 - Status ruang lingkup endpoint saat ini:
-  - **Implemented & Aktif:** Health check (`GET /`) dan CRUD `rooms` (`/rooms/*`).
-  - **Dalam Pengembangan / Perbaikan:** Modul `bookings` (`/bookings/*`). Endpoint booking belum di-wire di `main.go` dan masih dalam tahap perbaikan serta pengujian; jangan menganggapnya sudah aktif di server utama sampai integrasi dan seluruh test selesai.
-  - **Planned (Future Scope):** Autentikasi & authorization middleware, `Idempotency-Key`, dan notifikasi asynchronous (Transactional Outbox, Redis, Asynq).
+  - **Implemented & Aktif di `main`:** Health check (`GET /`) dan CRUD `rooms` (`/rooms/*`).
+  - **Dalam Proses Integrasi & Perbaikan:** Modul `bookings` (`/bookings/*`). Kode dasar repository/service/route sudah ada di repository, tetapi **belum di-wire di `main.go`**, belum memiliki validasi RBAC/`approver_rooms`/`users.is_active`, dan masih memerlukan perbaikan error mapping (`400`/`403`/`404`/`409`) serta `bookings.updated_at`. Jangan menganggapnya sudah aktif di server utama sampai integrasi dan verifikasi selesai.
+  - **Prioritas Finalisasi Disepakati (Rancangan Target — Belum Dikerjakan Sekarang):** `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, dikerjakan setelah Booking terintegrasi dan teruji).
+  - **Future Scope (Di Luar Prioritas Finalisasi):** Registrasi/login, JWT/session, authentication & authorization middleware (`middleware/`), API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
+- **Postman Collection:** Belum tersedia pada branch `main` saat ini dan akan disinkronkan setelah endpoint Booking selesai diintegrasikan ke `main.go` serta diverifikasi.
 
 Semua endpoint yang diimplementasikan harus menggunakan response envelope yang ditetapkan di `CODING_STANDARDS.md`:
 
@@ -237,19 +239,22 @@ Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, ata
        "end_time": "2026-11-20T11:00:00Z"
      }
      ```
+   - **Header Tambahan Rancangan Target (`Belum Diimplementasikan — Fase Berikutnya Setelah Booking`):**
+     - `Idempotency-Key`: string unik baru (misal UUID v4) per pengajuan baru. **Sebelum fitur idempotency diterapkan**, endpoint mengikuti perilaku aktual tanpa mewajibkan header ini. **Setelah fitur idempotency aktif**, header `Idempotency-Key` **WAJIB** dikirim pada `POST /bookings/`; request tanpa header ditolak dengan HTTP `400 Bad Request` dan response envelope standar. Rancangan lengkap tersedia di `docs/ARCHITECTURE.md` Bagian 5.3.
    - Aturan:
      - Hanya `student` aktif (`is_active = TRUE`) yang boleh mengajukan booking; `admin` dan `approver` ditolak (`403 Forbidden`).
      - Hanya ruangan aktif (`is_active = TRUE`) yang dapat dipesan.
      - Status awal selalu `pending` dan transaksi wajib membuat initial log di `booking_logs` secara atomik dengan locking baris ruangan (`SELECT ... FOR UPDATE`).
      - `pending` dan `approved` menahan slot; `rejected` dan `cancelled` tidak menahan slot.
      - Overlap: `existing.start_time < requested.end_time AND existing.end_time > requested.start_time`. Interval bersebelahan diperbolehkan.
+     - *(Rancangan Target Idempotency — Belum Diimplementasikan)*: Key diikat pada `(user_id, endpoint, idempotency_key)` dengan TTL **24 jam**. Jika key + `request_hash` (SHA-256 payload ternormalisasi) sama dengan operasi pertama yang sudah commit di `idempotency_keys`, server mengembalikan ulang status dan `response_body` yang tersimpan tanpa membuat baris booking baru. Jika key sama dipakai ulang dengan payload berbeda, server mengembalikan `409 Conflict`. Pembersihan key kedaluwarsa dilakukan secara sederhana saat ada request baru yang memeriksa key.
    - Pemetaan HTTP error:
-     - `201 Created`: booking berhasil dibuat dengan status `pending`.
-     - `400 Bad Request`: JSON tidak valid.
+     - `201 Created`: booking berhasil dibuat dengan status `pending` (atau hasil *replay* idempotency yang valid setelah fitur idempotency diimplementasikan).
+     - `400 Bad Request`: JSON tidak valid, atau *(setelah fitur idempotency diterapkan)* header `Idempotency-Key` kosong/tidak dikirim.
      - `403 Forbidden`: user nonaktif atau role bukan `student` (akses ditolak).
      - `404 Not Found`: user atau ruangan tidak ditemukan.
-     - `409 Conflict`: ruangan nonaktif atau jadwal bertabrakan.
-     - `422 Unprocessable Entity`: validasi payload gagal (`user_id`/`room_id` invalid, `purpose` kosong, rentang waktu tidak valid).
+     - `409 Conflict`: ruangan nonaktif, jadwal bertabrakan, atau *(rancangan target)* `Idempotency-Key` dipakai ulang dengan payload berbeda.
+     - `422 Unprocessable Entity`: validasi payload gagal (`user_id`/`room_id` invalid, `purpose` kosong, rentang waktu tidak valid termasuk zero timestamp).
 6. **`PATCH /bookings/:id/status`**
 
    - Contoh request body (catatan: pada desain akhir dengan auth middleware, `actor_id` berasal dari authenticated request context):
@@ -275,10 +280,10 @@ Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, ata
      - `409 Conflict`: transisi status ilegal (termasuk mencoba mengubah status terminal `rejected`/`cancelled`).
      - `422 Unprocessable Entity`: `actor_id` atau nilai `status` tidak valid.
 
-### 5.3 Fitur Future Scope Modul Bookings *(Belum Diimplementasikan)*
+### 5.3 Target Tahap Berikutnya & Future Scope Modul Bookings *(Belum Diimplementasikan)*
 
-- **Authentication & Authorization Middleware:** Endpoint registrasi/login dan middleware pembaca token/session yang menyuntikkan identitas aktor ke request context.
-- **Idempotency-Key:** Header `Idempotency-Key` pada `POST /bookings/` beserta tabel `idempotency_keys` untuk melindungi request client dari duplikasi saat retry.
+- **Prioritas Finalisasi Berikutnya — `Idempotency-Key` (PostgreSQL):** Header wajib `Idempotency-Key` pada `POST /bookings/` beserta tabel `idempotency_keys` (`migrations/005`, `UNIQUE (user_id, endpoint, idempotency_key)`, TTL 24 jam, tanpa Redis). Dikerjakan setelah modul Booking selesai diintegrasikan ke `main`; rancangan lengkap tersedia di `docs/ARCHITECTURE.md` Bagian 5.3.
+- **Future Scope — Authentication & Authorization Middleware:** Endpoint registrasi/login (JWT/session), middleware pembaca token yang menyuntikkan identitas aktor ke request context, serta API manajemen user dan penugasan `approver_rooms`.
 
 ## 6. Notifikasi asynchronous — rancangan, bukan endpoint aktif *(Future Scope)*
 
