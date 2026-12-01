@@ -10,7 +10,6 @@ import (
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
 )
 
-// mockBookingRepository adalah mock implementasi interface BookingRepository untuk unit test murni Go.
 type mockBookingRepository struct {
 	createWithLockFunc     func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error
 	getByIDFunc            func(ctx context.Context, id int64) (*model.Booking, error)
@@ -20,6 +19,7 @@ type mockBookingRepository struct {
 	checkAvailabilityFunc  func(ctx context.Context, roomID int64, startTime, endTime time.Time, excludeID ...int64) (bool, error)
 	updateStatusFunc       func(ctx context.Context, bookingID int64, toStatus string, log *model.BookingLog) error
 	getLogsByBookingIDFunc func(ctx context.Context, bookingID int64) ([]model.BookingLog, error)
+	isApproverAssignedFunc func(ctx context.Context, approverID, roomID int64) (bool, error)
 }
 
 func (m *mockBookingRepository) CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
@@ -78,8 +78,61 @@ func (m *mockBookingRepository) GetLogsByBookingID(ctx context.Context, bookingI
 	return nil, nil
 }
 
+func (m *mockBookingRepository) IsApproverAssigned(ctx context.Context, approverID, roomID int64) (bool, error) {
+	if m.isApproverAssignedFunc != nil {
+		return m.isApproverAssignedFunc(ctx, approverID, roomID)
+	}
+	return false, nil
+}
+
+type mockUserRepository struct {
+	getByIDFunc func(ctx context.Context, id int64) (*model.User, error)
+}
+
+func (m *mockUserRepository) Create(ctx context.Context, user *model.User) error {
+	return nil
+}
+
+func (m *mockUserRepository) GetByID(ctx context.Context, id int64) (*model.User, error) {
+	if m.getByIDFunc != nil {
+		return m.getByIDFunc(ctx, id)
+	}
+	return &model.User{ID: id, Role: "student", IsActive: true}, nil
+}
+
+func (m *mockUserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	return nil, nil
+}
+
+type mockBookingRoomRepository struct {
+	getByIDFunc func(ctx context.Context, id int64) (*model.Room, error)
+}
+
+func (m *mockBookingRoomRepository) Create(ctx context.Context, room *model.Room) error {
+	return nil
+}
+
+func (m *mockBookingRoomRepository) GetAll(ctx context.Context) ([]model.Room, error) {
+	return nil, nil
+}
+
+func (m *mockBookingRoomRepository) GetByID(ctx context.Context, id int64) (*model.Room, error) {
+	if m.getByIDFunc != nil {
+		return m.getByIDFunc(ctx, id)
+	}
+	return &model.Room{ID: id, IsActive: true}, nil
+}
+
+func (m *mockBookingRoomRepository) Update(ctx context.Context, room *model.Room) error {
+	return nil
+}
+
+func (m *mockBookingRoomRepository) Deactivate(ctx context.Context, id int64) error {
+	return nil
+}
+
 func TestCreateBooking_ValidationRules(t *testing.T) {
-	svc := NewBookingService(&mockBookingRepository{})
+	svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, &mockBookingRoomRepository{})
 	ctx := context.Background()
 	now := time.Now()
 
@@ -127,6 +180,26 @@ func TestCreateBooking_ValidationRules(t *testing.T) {
 			expectedErr: ErrPurposeRequired,
 		},
 		{
+			name: "zero start time",
+			req: &model.CreateBookingRequest{
+				UserID:  1,
+				RoomID:  1,
+				Purpose: "Kuliah Umum",
+				EndTime: now.Add(2 * time.Hour),
+			},
+			expectedErr: ErrTimestampRequired,
+		},
+		{
+			name: "zero end time",
+			req: &model.CreateBookingRequest{
+				UserID:    1,
+				RoomID:    1,
+				Purpose:   "Kuliah Umum",
+				StartTime: now,
+			},
+			expectedErr: ErrTimestampRequired,
+		},
+		{
 			name: "end time before start time",
 			req: &model.CreateBookingRequest{
 				UserID:    1,
@@ -149,83 +222,257 @@ func TestCreateBooking_ValidationRules(t *testing.T) {
 	}
 }
 
-func TestCreateBooking_Success(t *testing.T) {
-	mockRepo := &mockBookingRepository{
-		createWithLockFunc: func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
-			booking.ID = 10
-			booking.CreatedAt = time.Now()
-			return nil
-		},
-	}
-	svc := NewBookingService(mockRepo)
-
+func TestCreateBooking_RBACAndGuards(t *testing.T) {
+	ctx := context.Background()
 	now := time.Now()
-	req := &model.CreateBookingRequest{
+	validReq := &model.CreateBookingRequest{
 		UserID:    1,
 		RoomID:    2,
 		Purpose:   "Seminar Riset",
 		StartTime: now,
-		EndTime:   now.Add(3 * time.Hour),
+		EndTime:   now.Add(2 * time.Hour),
 	}
 
-	booking, err := svc.CreateBooking(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if booking.ID != 10 {
-		t.Errorf("expected booking ID 10, got %d", booking.ID)
-	}
-	if booking.Status != "pending" {
-		t.Errorf("expected status 'pending', got '%s'", booking.Status)
-	}
-}
-
-func TestCreateBooking_ConflictError(t *testing.T) {
-	mockRepo := &mockBookingRepository{
-		createWithLockFunc: func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
-			return repository.ErrBookingConflict
-		},
-	}
-	svc := NewBookingService(mockRepo)
-
-	now := time.Now()
-	req := &model.CreateBookingRequest{
-		UserID:    1,
-		RoomID:    2,
-		Purpose:   "Rapat Himpunan",
-		StartTime: now,
-		EndTime:   now.Add(time.Hour),
-	}
-
-	_, err := svc.CreateBooking(context.Background(), req)
-	if !errors.Is(err, repository.ErrBookingConflict) {
-		t.Errorf("expected ErrBookingConflict, got %v", err)
-	}
-}
-
-func TestUpdateBookingStatus_Validation(t *testing.T) {
-	svc := NewBookingService(&mockBookingRepository{})
-	ctx := context.Background()
-
-	t.Run("invalid booking id", func(t *testing.T) {
-		err := svc.UpdateBookingStatus(ctx, 0, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "approved"})
-		if !errors.Is(err, ErrInvalidBookingID) {
-			t.Errorf("expected ErrInvalidBookingID, got %v", err)
+	t.Run("inactive user rejected", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: id, Role: "student", IsActive: false}, nil
+			},
+		}
+		svc := NewBookingService(&mockBookingRepository{}, userRepo, &mockBookingRoomRepository{})
+		_, err := svc.CreateBooking(ctx, validReq)
+		if !errors.Is(err, ErrUserInactive) {
+			t.Errorf("expected ErrUserInactive, got %v", err)
 		}
 	})
 
-	t.Run("invalid status", func(t *testing.T) {
-		err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "unknown_status"})
-		if !errors.Is(err, ErrInvalidStatus) {
+	t.Run("non-student role rejected", func(t *testing.T) {
+		for _, role := range []string{"admin", "approver"} {
+			userRepo := &mockUserRepository{
+				getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+					return &model.User{ID: id, Role: role, IsActive: true}, nil
+				},
+			}
+			svc := NewBookingService(&mockBookingRepository{}, userRepo, &mockBookingRoomRepository{})
+			_, err := svc.CreateBooking(ctx, validReq)
+			if !errors.Is(err, ErrForbiddenRole) {
+				t.Errorf("role %s: expected ErrForbiddenRole, got %v", role, err)
+			}
+		}
+	})
+
+	t.Run("inactive room rejected", func(t *testing.T) {
+		roomRepo := &mockBookingRoomRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Room, error) {
+				return &model.Room{ID: id, IsActive: false}, nil
+			},
+		}
+		svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, roomRepo)
+		_, err := svc.CreateBooking(ctx, validReq)
+		if !errors.Is(err, repository.ErrRoomNotActive) {
+			t.Errorf("expected ErrRoomNotActive, got %v", err)
+		}
+	})
+
+	t.Run("conflict error propagated", func(t *testing.T) {
+		bookingRepo := &mockBookingRepository{
+			createWithLockFunc: func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
+				return repository.ErrBookingConflict
+			},
+		}
+		svc := NewBookingService(bookingRepo, &mockUserRepository{}, &mockBookingRoomRepository{})
+		_, err := svc.CreateBooking(ctx, validReq)
+		if !errors.Is(err, repository.ErrBookingConflict) {
+			t.Errorf("expected ErrBookingConflict, got %v", err)
+		}
+	})
+
+	t.Run("success by active student", func(t *testing.T) {
+		bookingRepo := &mockBookingRepository{
+			createWithLockFunc: func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
+				booking.ID = 10
+				booking.CreatedAt = time.Now()
+				booking.UpdatedAt = booking.CreatedAt
+				return nil
+			},
+		}
+		svc := NewBookingService(bookingRepo, &mockUserRepository{}, &mockBookingRoomRepository{})
+		booking, err := svc.CreateBooking(ctx, validReq)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if booking.ID != 10 || booking.Status != "pending" {
+			t.Errorf("unexpected booking result: %+v", booking)
+		}
+	})
+}
+
+func TestCheckRoomAvailability(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+
+	t.Run("zero timestamp returns ErrTimestampRequired", func(t *testing.T) {
+		svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, &mockBookingRoomRepository{})
+		_, err := svc.CheckRoomAvailability(ctx, 1, time.Time{}, now)
+		if !errors.Is(err, ErrTimestampRequired) {
+			t.Errorf("expected ErrTimestampRequired, got %v", err)
+		}
+	})
+
+	t.Run("room not found", func(t *testing.T) {
+		roomRepo := &mockBookingRoomRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Room, error) {
+				return nil, repository.ErrRoomNotFound
+			},
+		}
+		svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, roomRepo)
+		_, err := svc.CheckRoomAvailability(ctx, 99, now, now.Add(time.Hour))
+		if !errors.Is(err, repository.ErrRoomNotFound) {
+			t.Errorf("expected ErrRoomNotFound, got %v", err)
+		}
+	})
+
+	t.Run("inactive room returns ErrRoomNotActive", func(t *testing.T) {
+		roomRepo := &mockBookingRoomRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Room, error) {
+				return &model.Room{ID: id, IsActive: false}, nil
+			},
+		}
+		svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, roomRepo)
+		_, err := svc.CheckRoomAvailability(ctx, 1, now, now.Add(time.Hour))
+		if !errors.Is(err, repository.ErrRoomNotActive) {
+			t.Errorf("expected ErrRoomNotActive, got %v", err)
+		}
+	})
+}
+
+func TestUpdateBookingStatus_RBACAndTransitions(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("validation errors", func(t *testing.T) {
+		svc := NewBookingService(&mockBookingRepository{}, &mockUserRepository{}, &mockBookingRoomRepository{})
+		if err := svc.UpdateBookingStatus(ctx, 0, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "approved"}); !errors.Is(err, ErrInvalidBookingID) {
+			t.Errorf("expected ErrInvalidBookingID, got %v", err)
+		}
+		if err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 0, Status: "approved"}); !errors.Is(err, ErrActorRequired) {
+			t.Errorf("expected ErrActorRequired, got %v", err)
+		}
+		if err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "unknown"}); !errors.Is(err, ErrInvalidStatus) {
 			t.Errorf("expected ErrInvalidStatus, got %v", err)
 		}
 	})
 
-	t.Run("actor id missing", func(t *testing.T) {
-		err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 0, Status: "approved"})
-		if !errors.Is(err, ErrActorRequired) {
-			t.Errorf("expected ErrActorRequired, got %v", err)
+	t.Run("admin cannot mutate booking status", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: id, Role: "admin", IsActive: true}, nil
+			},
+		}
+		svc := NewBookingService(&mockBookingRepository{}, userRepo, &mockBookingRoomRepository{})
+		err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 3, Status: "approved"})
+		if !errors.Is(err, ErrForbiddenRole) {
+			t.Errorf("expected ErrForbiddenRole, got %v", err)
+		}
+	})
+
+	t.Run("student cannot cancel another user's booking", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: 1, Role: "student", IsActive: true}, nil
+			},
+		}
+		bookingRepo := &mockBookingRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Booking, error) {
+				return &model.Booking{ID: id, UserID: 2, RoomID: 1, Status: "pending"}, nil
+			},
+		}
+		svc := NewBookingService(bookingRepo, userRepo, &mockBookingRoomRepository{})
+		err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "cancelled"})
+		if !errors.Is(err, ErrNotBookingOwner) {
+			t.Errorf("expected ErrNotBookingOwner, got %v", err)
+		}
+	})
+
+	t.Run("student owner can cancel pending or approved booking", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: 1, Role: "student", IsActive: true}, nil
+			},
+		}
+		for _, currentStatus := range []string{"pending", "approved"} {
+			bookingRepo := &mockBookingRepository{
+				getByIDFunc: func(ctx context.Context, id int64) (*model.Booking, error) {
+					return &model.Booking{ID: id, UserID: 1, RoomID: 1, Status: currentStatus}, nil
+				},
+			}
+			svc := NewBookingService(bookingRepo, userRepo, &mockBookingRoomRepository{})
+			if err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 1, Status: "cancelled"}); err != nil {
+				t.Errorf("status %s: unexpected error %v", currentStatus, err)
+			}
+		}
+	})
+
+	t.Run("approver unassigned to room rejected", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: 2, Role: "approver", IsActive: true}, nil
+			},
+		}
+		bookingRepo := &mockBookingRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Booking, error) {
+				return &model.Booking{ID: id, UserID: 1, RoomID: 5, Status: "pending"}, nil
+			},
+			isApproverAssignedFunc: func(ctx context.Context, approverID, roomID int64) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewBookingService(bookingRepo, userRepo, &mockBookingRoomRepository{})
+		err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 2, Status: "approved"})
+		if !errors.Is(err, ErrApproverNotAssigned) {
+			t.Errorf("expected ErrApproverNotAssigned, got %v", err)
+		}
+	})
+
+	t.Run("assigned approver cannot change terminal rejected/cancelled status", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: 2, Role: "approver", IsActive: true}, nil
+			},
+		}
+		for _, terminal := range []string{"rejected", "cancelled"} {
+			bookingRepo := &mockBookingRepository{
+				getByIDFunc: func(ctx context.Context, id int64) (*model.Booking, error) {
+					return &model.Booking{ID: id, UserID: 1, RoomID: 5, Status: terminal}, nil
+				},
+				isApproverAssignedFunc: func(ctx context.Context, approverID, roomID int64) (bool, error) {
+					return true, nil
+				},
+			}
+			svc := NewBookingService(bookingRepo, userRepo, &mockBookingRoomRepository{})
+			err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 2, Status: "approved"})
+			if !errors.Is(err, repository.ErrInvalidStatusTransition) {
+				t.Errorf("terminal %s: expected ErrInvalidStatusTransition, got %v", terminal, err)
+			}
+		}
+	})
+
+	t.Run("assigned approver can approve pending booking", func(t *testing.T) {
+		userRepo := &mockUserRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.User, error) {
+				return &model.User{ID: 2, Role: "approver", IsActive: true}, nil
+			},
+		}
+		bookingRepo := &mockBookingRepository{
+			getByIDFunc: func(ctx context.Context, id int64) (*model.Booking, error) {
+				return &model.Booking{ID: id, UserID: 1, RoomID: 5, Status: "pending"}, nil
+			},
+			isApproverAssignedFunc: func(ctx context.Context, approverID, roomID int64) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := NewBookingService(bookingRepo, userRepo, &mockBookingRoomRepository{})
+		if err := svc.UpdateBookingStatus(ctx, 1, &model.UpdateBookingStatusRequest{ActorID: 2, Status: "approved"}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 }

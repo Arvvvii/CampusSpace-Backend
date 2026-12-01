@@ -35,6 +35,24 @@ func RegisterBookingRoutes(router fiber.Router, svc service.BookingService) {
 	bookings.Patch("/:id/status", h.UpdateBookingStatus)
 }
 
+// resolveActorID membaca identitas aktor dari request context (Locals) bila tersedia.
+// Fallback ke nilai body bersifat sementara untuk pengujian sebelum auth middleware diterapkan (bukan untuk produksi).
+func resolveActorID(c *fiber.Ctx, bodyID int64) int64 {
+	if val := c.Locals("user_id"); val != nil {
+		switch v := val.(type) {
+		case int64:
+			if v > 0 {
+				return v
+			}
+		case int:
+			if v > 0 {
+				return int64(v)
+			}
+		}
+	}
+	return bodyID
+}
+
 // CreateBooking menangani pengajuan reservasi baru (POST /bookings).
 func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 	var req model.CreateBookingRequest
@@ -42,14 +60,24 @@ func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 		return jsonError(c, fiber.StatusBadRequest, "Format JSON tidak valid", nil)
 	}
 
+	req.UserID = resolveActorID(c, req.UserID)
+
 	booking, err := h.service.CreateBooking(c.Context(), &req)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidUserID) ||
 			errors.Is(err, service.ErrInvalidRoomID) ||
 			errors.Is(err, service.ErrPurposeRequired) ||
+			errors.Is(err, service.ErrTimestampRequired) ||
 			errors.Is(err, service.ErrInvalidTimeRange) ||
 			errors.Is(err, service.ErrNilBookingRequest) {
 			return jsonError(c, fiber.StatusUnprocessableEntity, "Validasi pengajuan reservasi gagal", err.Error())
+		}
+		if errors.Is(err, service.ErrUserInactive) ||
+			errors.Is(err, service.ErrForbiddenRole) {
+			return jsonError(c, fiber.StatusForbidden, "Akses ditolak untuk mengajukan reservasi", err.Error())
+		}
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return jsonError(c, fiber.StatusNotFound, "Pengguna tidak ditemukan", nil)
 		}
 		if errors.Is(err, repository.ErrRoomNotFound) {
 			return jsonError(c, fiber.StatusNotFound, "Ruangan tidak ditemukan", nil)
@@ -89,8 +117,16 @@ func (h *BookingHandler) CheckAvailability(c *fiber.Ctx) error {
 
 	available, err := h.service.CheckRoomAvailability(c.Context(), roomID, startTime, endTime)
 	if err != nil {
-		if errors.Is(err, service.ErrInvalidTimeRange) {
+		if errors.Is(err, service.ErrInvalidRoomID) ||
+			errors.Is(err, service.ErrTimestampRequired) ||
+			errors.Is(err, service.ErrInvalidTimeRange) {
 			return jsonError(c, fiber.StatusUnprocessableEntity, "Validasi rentang waktu gagal", err.Error())
+		}
+		if errors.Is(err, repository.ErrRoomNotFound) {
+			return jsonError(c, fiber.StatusNotFound, "Ruangan tidak ditemukan", nil)
+		}
+		if errors.Is(err, repository.ErrRoomNotActive) {
+			return jsonError(c, fiber.StatusConflict, "Ruangan berstatus nonaktif", nil)
 		}
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal memeriksa ketersediaan ruangan", nil)
 	}
@@ -106,31 +142,40 @@ func (h *BookingHandler) CheckAvailability(c *fiber.Ctx) error {
 	})
 }
 
-// GetAllBookings mengambil daftar booking dengan filter opsional (GET /bookings?user_id=1 atau ?room_id=2).
+// GetAllBookings mengambil daftar booking dengan filter opsional tunggal (?user_id=1 atau ?room_id=2).
 func (h *BookingHandler) GetAllBookings(c *fiber.Ctx) error {
-	userIDStr := c.Query("user_id")
-	roomIDStr := c.Query("room_id")
+	queryArgs := c.Request().URI().QueryArgs()
+	hasUserID := queryArgs.Has("user_id")
+	hasRoomID := queryArgs.Has("room_id")
 
-	if userIDStr != "" {
-		userID, err := strconv.ParseInt(userIDStr, 10, 64)
-		if err == nil && userID > 0 {
-			bookings, err := h.service.GetBookingsByUserID(c.Context(), userID)
-			if err != nil {
-				return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil daftar reservasi pengguna", nil)
-			}
-			return jsonSuccess(c, fiber.StatusOK, "Daftar reservasi pengguna berhasil diambil", bookings)
-		}
+	if hasUserID && hasRoomID {
+		return jsonError(c, fiber.StatusBadRequest, "Parameter user_id dan room_id tidak boleh dikirim bersamaan", nil)
 	}
 
-	if roomIDStr != "" {
-		roomID, err := strconv.ParseInt(roomIDStr, 10, 64)
-		if err == nil && roomID > 0 {
-			bookings, err := h.service.GetBookingsByRoomID(c.Context(), roomID)
-			if err != nil {
-				return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil daftar reservasi ruangan", nil)
-			}
-			return jsonSuccess(c, fiber.StatusOK, "Daftar reservasi ruangan berhasil diambil", bookings)
+	if hasUserID {
+		userID, err := strconv.ParseInt(c.Query("user_id"), 10, 64)
+		if err != nil || userID <= 0 {
+			return jsonError(c, fiber.StatusBadRequest, "Parameter user_id tidak valid", nil)
 		}
+
+		bookings, err := h.service.GetBookingsByUserID(c.Context(), userID)
+		if err != nil {
+			return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil daftar reservasi pengguna", nil)
+		}
+		return jsonSuccess(c, fiber.StatusOK, "Daftar reservasi pengguna berhasil diambil", bookings)
+	}
+
+	if hasRoomID {
+		roomID, err := strconv.ParseInt(c.Query("room_id"), 10, 64)
+		if err != nil || roomID <= 0 {
+			return jsonError(c, fiber.StatusBadRequest, "Parameter room_id tidak valid", nil)
+		}
+
+		bookings, err := h.service.GetBookingsByRoomID(c.Context(), roomID)
+		if err != nil {
+			return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil daftar reservasi ruangan", nil)
+		}
+		return jsonSuccess(c, fiber.StatusOK, "Daftar reservasi ruangan berhasil diambil", bookings)
 	}
 
 	bookings, err := h.service.GetAllBookings(c.Context())
@@ -173,14 +218,30 @@ func (h *BookingHandler) UpdateBookingStatus(c *fiber.Ctx) error {
 		return jsonError(c, fiber.StatusBadRequest, "Format JSON tidak valid", nil)
 	}
 
+	req.ActorID = resolveActorID(c, req.ActorID)
+
 	if err := h.service.UpdateBookingStatus(c.Context(), id, &req); err != nil {
-		if errors.Is(err, repository.ErrBookingNotFound) {
-			return jsonError(c, fiber.StatusNotFound, "Data reservasi tidak ditemukan", nil)
-		}
-		if errors.Is(err, service.ErrInvalidStatus) ||
+		if errors.Is(err, service.ErrInvalidBookingID) ||
+			errors.Is(err, service.ErrInvalidStatus) ||
 			errors.Is(err, service.ErrActorRequired) ||
 			errors.Is(err, service.ErrNilBookingRequest) {
 			return jsonError(c, fiber.StatusUnprocessableEntity, "Validasi pembaruan status gagal", err.Error())
+		}
+		if errors.Is(err, service.ErrUserInactive) ||
+			errors.Is(err, service.ErrForbiddenRole) ||
+			errors.Is(err, service.ErrForbiddenAction) ||
+			errors.Is(err, service.ErrNotBookingOwner) ||
+			errors.Is(err, service.ErrApproverNotAssigned) {
+			return jsonError(c, fiber.StatusForbidden, "Akses ditolak untuk mengubah status reservasi", err.Error())
+		}
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return jsonError(c, fiber.StatusNotFound, "Pengguna aktor tidak ditemukan", nil)
+		}
+		if errors.Is(err, repository.ErrBookingNotFound) {
+			return jsonError(c, fiber.StatusNotFound, "Data reservasi tidak ditemukan", nil)
+		}
+		if errors.Is(err, repository.ErrInvalidStatusTransition) {
+			return jsonError(c, fiber.StatusConflict, "Transisi status reservasi tidak diizinkan", nil)
 		}
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal memperbarui status reservasi", nil)
 	}
@@ -198,6 +259,9 @@ func (h *BookingHandler) GetBookingLogs(c *fiber.Ctx) error {
 
 	logs, err := h.service.GetBookingLogs(c.Context(), id)
 	if err != nil {
+		if errors.Is(err, repository.ErrBookingNotFound) {
+			return jsonError(c, fiber.StatusNotFound, "Data reservasi tidak ditemukan", nil)
+		}
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil riwayat audit reservasi", nil)
 	}
 

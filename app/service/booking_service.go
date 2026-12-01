@@ -23,6 +23,9 @@ var (
 	// ErrPurposeRequired menandakan tujuan peminjaman kosong atau hanya spasi.
 	ErrPurposeRequired = errors.New("purpose is required and cannot be empty")
 
+	// ErrTimestampRequired menandakan waktu mulai atau waktu selesai bernilai kosong (zero time).
+	ErrTimestampRequired = errors.New("start_time and end_time are required")
+
 	// ErrInvalidTimeRange menandakan waktu mulai tidak lebih awal dari waktu selesai.
 	ErrInvalidTimeRange = errors.New("start time must be before end time")
 
@@ -34,7 +37,27 @@ var (
 
 	// ErrActorRequired menandakan ID aktor yang mengubah status tidak valid.
 	ErrActorRequired = errors.New("actor id is required")
+
+	// ErrUserInactive menandakan akun pengguna berstatus nonaktif.
+	ErrUserInactive = errors.New("user account is inactive")
+
+	// ErrForbiddenRole menandakan role pengguna tidak berhak melakukan operasi ini.
+	ErrForbiddenRole = errors.New("user role is not authorized for this operation")
+
+	// ErrForbiddenAction menandakan aksi status tidak diperbolehkan bagi role aktor.
+	ErrForbiddenAction = errors.New("actor is not allowed to perform this status action")
+
+	// ErrNotBookingOwner menandakan student mencoba membatalkan booking milik user lain.
+	ErrNotBookingOwner = errors.New("student can only cancel their own booking")
+
+	// ErrApproverNotAssigned menandakan approver tidak ditugaskan untuk mengelola ruangan tersebut.
+	ErrApproverNotAssigned = errors.New("approver is not assigned to this room")
 )
+
+// approverRoomChecker memungkinkan pengecekan IsApproverAssigned tanpa memodifikasi kontrak repository di branch paralel.
+type approverRoomChecker interface {
+	IsApproverAssigned(ctx context.Context, approverID, roomID int64) (bool, error)
+}
 
 // BookingService mendefinisikan kontrak logika bisnis reservasi ruangan.
 type BookingService interface {
@@ -50,14 +73,24 @@ type BookingService interface {
 
 type bookingService struct {
 	bookingRepo repository.BookingRepository
+	userRepo    repository.UserRepository
+	roomRepo    repository.RoomRepository
 }
 
-// NewBookingService membuat instance baru BookingService dengan dependency repository.
-func NewBookingService(bookingRepo repository.BookingRepository) BookingService {
-	return &bookingService{bookingRepo: bookingRepo}
+// NewBookingService membuat instance baru BookingService dengan dependency booking, user, dan room repository.
+func NewBookingService(
+	bookingRepo repository.BookingRepository,
+	userRepo repository.UserRepository,
+	roomRepo repository.RoomRepository,
+) BookingService {
+	return &bookingService{
+		bookingRepo: bookingRepo,
+		userRepo:    userRepo,
+		roomRepo:    roomRepo,
+	}
 }
 
-// validateCreateBooking memvalidasi aturan bisnis pembuatan reservasi.
+// validateCreateBooking memvalidasi aturan bisnis payload pengajuan reservasi.
 func validateCreateBooking(req *model.CreateBookingRequest) error {
 	if req == nil {
 		return ErrNilBookingRequest
@@ -71,13 +104,16 @@ func validateCreateBooking(req *model.CreateBookingRequest) error {
 	if strings.TrimSpace(req.Purpose) == "" {
 		return ErrPurposeRequired
 	}
+	if req.StartTime.IsZero() || req.EndTime.IsZero() {
+		return ErrTimestampRequired
+	}
 	if !req.StartTime.Before(req.EndTime) {
 		return ErrInvalidTimeRange
 	}
 	return nil
 }
 
-// isValidBookingStatus memeriksa apakah status termasuk dalam status yang diizinkan.
+// isValidBookingStatus memeriksa apakah status termasuk dalam nilai status yang dikenal.
 func isValidBookingStatus(status string) bool {
 	switch status {
 	case "pending", "approved", "rejected", "cancelled":
@@ -90,6 +126,25 @@ func isValidBookingStatus(status string) bool {
 func (s *bookingService) CreateBooking(ctx context.Context, req *model.CreateBookingRequest) (*model.Booking, error) {
 	if err := validateCreateBooking(req); err != nil {
 		return nil, err
+	}
+
+	user, err := s.userRepo.GetByID(ctx, req.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if !user.IsActive {
+		return nil, ErrUserInactive
+	}
+	if user.Role != "student" {
+		return nil, ErrForbiddenRole
+	}
+
+	room, err := s.roomRepo.GetByID(ctx, req.RoomID)
+	if err != nil {
+		return nil, err
+	}
+	if !room.IsActive {
+		return nil, repository.ErrRoomNotActive
 	}
 
 	booking := &model.Booking{
@@ -143,9 +198,21 @@ func (s *bookingService) CheckRoomAvailability(ctx context.Context, roomID int64
 	if roomID <= 0 {
 		return false, ErrInvalidRoomID
 	}
+	if startTime.IsZero() || endTime.IsZero() {
+		return false, ErrTimestampRequired
+	}
 	if !startTime.Before(endTime) {
 		return false, ErrInvalidTimeRange
 	}
+
+	room, err := s.roomRepo.GetByID(ctx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if !room.IsActive {
+		return false, repository.ErrRoomNotActive
+	}
+
 	return s.bookingRepo.CheckAvailability(ctx, roomID, startTime, endTime)
 }
 
@@ -163,6 +230,55 @@ func (s *bookingService) UpdateBookingStatus(ctx context.Context, bookingID int6
 		return ErrInvalidStatus
 	}
 
+	actor, err := s.userRepo.GetByID(ctx, req.ActorID)
+	if err != nil {
+		return err
+	}
+	if !actor.IsActive {
+		return ErrUserInactive
+	}
+	if actor.Role == "admin" {
+		return ErrForbiddenRole
+	}
+
+	booking, err := s.bookingRepo.GetByID(ctx, bookingID)
+	if err != nil {
+		return err
+	}
+
+	switch actor.Role {
+	case "student":
+		if req.Status != "cancelled" {
+			return ErrForbiddenAction
+		}
+		if booking.UserID != actor.ID {
+			return ErrNotBookingOwner
+		}
+		if booking.Status != "pending" && booking.Status != "approved" {
+			return repository.ErrInvalidStatusTransition
+		}
+	case "approver":
+		if req.Status != "approved" && req.Status != "rejected" {
+			return ErrForbiddenAction
+		}
+		checker, ok := any(s.bookingRepo).(approverRoomChecker)
+		if !ok {
+			return errors.New("approver assignment checker is not implemented in repository")
+		}
+		assigned, err := checker.IsApproverAssigned(ctx, actor.ID, booking.RoomID)
+		if err != nil {
+			return err
+		}
+		if !assigned {
+			return ErrApproverNotAssigned
+		}
+		if booking.Status != "pending" {
+			return repository.ErrInvalidStatusTransition
+		}
+	default:
+		return ErrForbiddenRole
+	}
+
 	logEntry := &model.BookingLog{
 		ActorID:  req.ActorID,
 		ToStatus: req.Status,
@@ -175,6 +291,9 @@ func (s *bookingService) UpdateBookingStatus(ctx context.Context, bookingID int6
 func (s *bookingService) GetBookingLogs(ctx context.Context, bookingID int64) ([]model.BookingLog, error) {
 	if bookingID <= 0 {
 		return nil, ErrInvalidBookingID
+	}
+	if _, err := s.bookingRepo.GetByID(ctx, bookingID); err != nil {
+		return nil, err
 	}
 	return s.bookingRepo.GetLogsByBookingID(ctx, bookingID)
 }
