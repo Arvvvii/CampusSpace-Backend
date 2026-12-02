@@ -14,6 +14,9 @@ var (
 
 	// ErrDuplicateEmail dikembalikan ketika alamat email sudah terdaftar di database.
 	ErrDuplicateEmail = errors.New("email already exists")
+
+	// ErrInvalidUserRole dikembalikan ketika role pengguna tidak valid atau tidak berwenang.
+	ErrInvalidUserRole = errors.New("invalid user role")
 )
 
 // UserRepository mendefinisikan kontrak operasi akses data tabel users pada PostgreSQL.
@@ -32,12 +35,16 @@ func NewUserRepository(db *sql.DB) UserRepository {
 	return &userRepository{db: db}
 }
 
-// Create menyimpan pengguna baru ke tabel users dan mengisi ID serta CreatedAt yang digenerate database.
+// Create menyimpan pengguna baru ke tabel users dan mengisi ID, IsActive, serta CreatedAt dari database.
 func (r *userRepository) Create(ctx context.Context, user *model.User) error {
+	if user == nil {
+		return errors.New("user cannot be nil")
+	}
+
 	query := `
-		INSERT INTO users (name, email, password_hash, role)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, created_at
+		INSERT INTO users (name, email, password_hash, role, is_active)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, is_active, created_at
 	`
 
 	err := r.db.QueryRowContext(
@@ -47,11 +54,17 @@ func (r *userRepository) Create(ctx context.Context, user *model.User) error {
 		user.Email,
 		user.PasswordHash,
 		user.Role,
-	).Scan(&user.ID, &user.CreatedAt)
+		user.IsActive,
+	).Scan(&user.ID, &user.IsActive, &user.CreatedAt)
 	if err != nil {
 		var stateErr sqlStateGetter
-		if errors.As(err, &stateErr) && stateErr.SQLState() == "23505" {
-			return ErrDuplicateEmail
+		if errors.As(err, &stateErr) {
+			switch stateErr.SQLState() {
+			case "23505":
+				return ErrDuplicateEmail
+			case "23514":
+				return ErrInvalidUserRole
+			}
 		}
 		return err
 	}
@@ -62,7 +75,7 @@ func (r *userRepository) Create(ctx context.Context, user *model.User) error {
 // GetByID mengambil satu data pengguna berdasarkan ID.
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*model.User, error) {
 	query := `
-		SELECT id, name, email, password_hash, role, created_at
+		SELECT id, name, email, password_hash, role, is_active, created_at
 		FROM users
 		WHERE id = $1
 	`
@@ -74,6 +87,7 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*model.User, er
 		&user.Email,
 		&user.PasswordHash,
 		&user.Role,
+		&user.IsActive,
 		&user.CreatedAt,
 	)
 	if err != nil {
@@ -89,7 +103,7 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*model.User, er
 // GetByEmail mengambil data pengguna berdasarkan alamat email unik.
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	query := `
-		SELECT id, name, email, password_hash, role, created_at
+		SELECT id, name, email, password_hash, role, is_active, created_at
 		FROM users
 		WHERE email = $1
 	`
@@ -101,6 +115,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*model.U
 		&user.Email,
 		&user.PasswordHash,
 		&user.Role,
+		&user.IsActive,
 		&user.CreatedAt,
 	)
 	if err != nil {

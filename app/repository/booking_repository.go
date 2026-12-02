@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
@@ -19,11 +21,23 @@ var (
 	// ErrRoomNotActive dikembalikan ketika ruangan berstatus nonaktif saat mencoba melakukan reservasi.
 	ErrRoomNotActive = errors.New("room is not active")
 
+	// ErrUserNotActive dikembalikan ketika akun pengguna berstatus nonaktif.
+	ErrUserNotActive = errors.New("user account is not active")
+
 	// ErrInvalidStatusTransition dikembalikan ketika transisi status booking tidak valid atau melanggar aturan status.
 	ErrInvalidStatusTransition = errors.New("invalid booking status transition")
+
+	// ErrInvalidInitialStatus dikembalikan ketika booking baru dibuat dengan status awal selain pending.
+	ErrInvalidInitialStatus = errors.New("initial booking status must be pending")
+
+	// ErrBookingLogRequired dikembalikan ketika audit log wajib tidak disertakan pada operasi mutasi booking.
+	ErrBookingLogRequired = errors.New("booking log is required")
+
+	// ErrInvalidBookingData dikembalikan ketika data booking melanggar batasan integritas atau tidak valid.
+	ErrInvalidBookingData = errors.New("invalid booking data")
 )
 
-// BookingRepository mendefinisikan kontrak operasi akses data tabel bookings dan booking_logs pada PostgreSQL.
+// BookingRepository mendefinisikan kontrak operasi akses data tabel bookings, booking_logs, dan approver_rooms pada PostgreSQL.
 type BookingRepository interface {
 	CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error
 	GetByID(ctx context.Context, id int64) (*model.Booking, error)
@@ -33,6 +47,7 @@ type BookingRepository interface {
 	CheckAvailability(ctx context.Context, roomID int64, startTime, endTime time.Time, excludeBookingID ...int64) (bool, error)
 	UpdateStatus(ctx context.Context, bookingID int64, toStatus string, log *model.BookingLog) error
 	GetLogsByBookingID(ctx context.Context, bookingID int64) ([]model.BookingLog, error)
+	IsApproverAssigned(ctx context.Context, approverID, roomID int64) (bool, error)
 }
 
 type bookingRepository struct {
@@ -44,36 +59,142 @@ func NewBookingRepository(db *sql.DB) BookingRepository {
 	return &bookingRepository{db: db}
 }
 
-// CreateWithLock mengeksekusi transaksi atomic pencegahan double-booking dengan row-level lock pada ruangan.
+func mapBookingConstraintError(err error, fkError error) error {
+	if err == nil {
+		return nil
+	}
+
+	var stateErr sqlStateGetter
+	if errors.As(err, &stateErr) {
+		switch stateErr.SQLState() {
+		case "23503":
+			if fkError != nil {
+				return fmt.Errorf("%w: %v", fkError, err)
+			}
+			return fmt.Errorf("%w: %v", ErrInvalidBookingData, err)
+		case "23514":
+			return fmt.Errorf("%w: %v", ErrInvalidBookingData, err)
+		}
+	}
+
+	return err
+}
+
+func scanBookingRow(scanner interface{ Scan(dest ...any) error }) (model.Booking, error) {
+	var booking model.Booking
+	err := scanner.Scan(
+		&booking.ID,
+		&booking.UserID,
+		&booking.RoomID,
+		&booking.Purpose,
+		&booking.StartTime,
+		&booking.EndTime,
+		&booking.Status,
+		&booking.CreatedAt,
+		&booking.UpdatedAt,
+	)
+	return booking, err
+}
+
+func scanBookings(rows *sql.Rows) ([]model.Booking, error) {
+	bookings := make([]model.Booking, 0)
+	for rows.Next() {
+		booking, err := scanBookingRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		bookings = append(bookings, booking)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return bookings, nil
+}
+
+// CreateWithLock mengeksekusi transaksi atomic pencegahan double-booking dengan row-level lock pada ruangan dan verifikasi user aktif.
 func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
+	if booking == nil ||
+		booking.UserID <= 0 ||
+		booking.RoomID <= 0 ||
+		strings.TrimSpace(booking.Purpose) == "" ||
+		booking.StartTime.IsZero() ||
+		booking.EndTime.IsZero() ||
+		!booking.StartTime.Before(booking.EndTime) {
+		return ErrInvalidBookingData
+	}
+
+	if booking.Status == "" {
+		booking.Status = "pending"
+	}
+	if booking.Status != "pending" {
+		return ErrInvalidInitialStatus
+	}
+
+	if initialLog == nil {
+		return ErrBookingLogRequired
+	}
+	if initialLog.ActorID <= 0 {
+		return ErrInvalidBookingData
+	}
+	if initialLog.ToStatus == "" {
+		initialLog.ToStatus = "pending"
+	}
+	if initialLog.ToStatus != "pending" || initialLog.FromStatus != nil {
+		return ErrInvalidInitialStatus
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	// 1. Kunci baris ruangan dengan SELECT ... FOR UPDATE untuk mencegah race condition
+	// 1. Kunci baris user secara shared untuk memastikan user ada, aktif, dan berperan student
+	var userActive bool
+	var userRole string
+	lockUserQuery := `
+		SELECT is_active, role
+		FROM users
+		WHERE id = $1
+		FOR SHARE
+	`
+	err = tx.QueryRowContext(ctx, lockUserQuery, booking.UserID).Scan(&userActive, &userRole)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	if !userActive {
+		return ErrUserNotActive
+	}
+	if userRole != "student" {
+		return ErrInvalidUserRole
+	}
+
+	// 2. Kunci baris ruangan dengan SELECT ... FOR UPDATE untuk mencegah race condition
 	var roomID int64
-	var isActive bool
+	var roomActive bool
 	lockRoomQuery := `
 		SELECT id, is_active
 		FROM rooms
 		WHERE id = $1
 		FOR UPDATE
 	`
-	err = tx.QueryRowContext(ctx, lockRoomQuery, booking.RoomID).Scan(&roomID, &isActive)
+	err = tx.QueryRowContext(ctx, lockRoomQuery, booking.RoomID).Scan(&roomID, &roomActive)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrRoomNotFound
 		}
 		return err
 	}
-
-	if !isActive {
+	if !roomActive {
 		return ErrRoomNotActive
 	}
 
-	// 2. Periksa apakah ada booking berstatus pending atau approved yang bertabrakan waktu
+	// 3. Periksa apakah ada booking berstatus pending atau approved yang bertabrakan waktu
 	conflictQuery := `
 		SELECT id
 		FROM bookings
@@ -91,14 +212,12 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 		return err
 	}
 
-	// 3. Simpan booking baru
-	if booking.Status == "" {
-		booking.Status = "pending"
-	}
+	// 4. Simpan booking baru
+	booking.Purpose = strings.TrimSpace(booking.Purpose)
 	insertBookingQuery := `
 		INSERT INTO bookings (user_id, room_id, purpose, start_time, end_time, status)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, created_at
+		RETURNING id, created_at, updated_at
 	`
 	err = tx.QueryRowContext(
 		ctx,
@@ -109,34 +228,29 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 		booking.StartTime,
 		booking.EndTime,
 		booking.Status,
-	).Scan(&booking.ID, &booking.CreatedAt)
+	).Scan(&booking.ID, &booking.CreatedAt, &booking.UpdatedAt)
 	if err != nil {
-		return err
+		return mapBookingConstraintError(err, ErrInvalidBookingData)
 	}
 
-	// 4. Simpan initial log pada tabel booking_logs
-	if initialLog != nil {
-		initialLog.BookingID = booking.ID
-		if initialLog.ToStatus == "" {
-			initialLog.ToStatus = booking.Status
-		}
-		insertLogQuery := `
-			INSERT INTO booking_logs (booking_id, actor_id, from_status, to_status, note)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, created_at
-		`
-		err = tx.QueryRowContext(
-			ctx,
-			insertLogQuery,
-			initialLog.BookingID,
-			initialLog.ActorID,
-			initialLog.FromStatus,
-			initialLog.ToStatus,
-			initialLog.Note,
-		).Scan(&initialLog.ID, &initialLog.CreatedAt)
-		if err != nil {
-			return err
-		}
+	// 5. Simpan initial log wajib pada tabel booking_logs
+	initialLog.BookingID = booking.ID
+	insertLogQuery := `
+		INSERT INTO booking_logs (booking_id, actor_id, from_status, to_status, note)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, created_at
+	`
+	err = tx.QueryRowContext(
+		ctx,
+		insertLogQuery,
+		initialLog.BookingID,
+		initialLog.ActorID,
+		initialLog.FromStatus,
+		initialLog.ToStatus,
+		initialLog.Note,
+	).Scan(&initialLog.ID, &initialLog.CreatedAt)
+	if err != nil {
+		return mapBookingConstraintError(err, ErrUserNotFound)
 	}
 
 	return tx.Commit()
@@ -145,22 +259,12 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 // GetByID mengambil satu data booking berdasarkan ID.
 func (r *bookingRepository) GetByID(ctx context.Context, id int64) (*model.Booking, error) {
 	query := `
-		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at
+		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at, updated_at
 		FROM bookings
 		WHERE id = $1
 	`
 
-	var booking model.Booking
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&booking.ID,
-		&booking.UserID,
-		&booking.RoomID,
-		&booking.Purpose,
-		&booking.StartTime,
-		&booking.EndTime,
-		&booking.Status,
-		&booking.CreatedAt,
-	)
+	booking, err := scanBookingRow(r.db.QueryRowContext(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrBookingNotFound
@@ -174,7 +278,7 @@ func (r *bookingRepository) GetByID(ctx context.Context, id int64) (*model.Booki
 // GetAll mengambil seluruh daftar booking diurutkan berdasarkan ID ascending.
 func (r *bookingRepository) GetAll(ctx context.Context) ([]model.Booking, error) {
 	query := `
-		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at
+		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at, updated_at
 		FROM bookings
 		ORDER BY id ASC
 	`
@@ -185,36 +289,13 @@ func (r *bookingRepository) GetAll(ctx context.Context) ([]model.Booking, error)
 	}
 	defer rows.Close()
 
-	bookings := make([]model.Booking, 0)
-	for rows.Next() {
-		var booking model.Booking
-		err := rows.Scan(
-			&booking.ID,
-			&booking.UserID,
-			&booking.RoomID,
-			&booking.Purpose,
-			&booking.StartTime,
-			&booking.EndTime,
-			&booking.Status,
-			&booking.CreatedAt,
-		)
-		if err != nil {
-			return nil, err
-		}
-		bookings = append(bookings, booking)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return bookings, nil
+	return scanBookings(rows)
 }
 
 // GetByUserID mengambil seluruh daftar booking milik pengguna tertentu.
 func (r *bookingRepository) GetByUserID(ctx context.Context, userID int64) ([]model.Booking, error) {
 	query := `
-		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at
+		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at, updated_at
 		FROM bookings
 		WHERE user_id = $1
 		ORDER BY id DESC
@@ -226,36 +307,13 @@ func (r *bookingRepository) GetByUserID(ctx context.Context, userID int64) ([]mo
 	}
 	defer rows.Close()
 
-	bookings := make([]model.Booking, 0)
-	for rows.Next() {
-		var booking model.Booking
-		err := rows.Scan(
-			&booking.ID,
-			&booking.UserID,
-			&booking.RoomID,
-			&booking.Purpose,
-			&booking.StartTime,
-			&booking.EndTime,
-			&booking.Status,
-			&booking.CreatedAt,
-		)
-		if err != nil {
-			return nil, err
-		}
-		bookings = append(bookings, booking)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return bookings, nil
+	return scanBookings(rows)
 }
 
 // GetByRoomID mengambil daftar booking untuk suatu ruangan diurutkan berdasarkan start_time ascending.
 func (r *bookingRepository) GetByRoomID(ctx context.Context, roomID int64) ([]model.Booking, error) {
 	query := `
-		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at
+		SELECT id, user_id, room_id, purpose, start_time, end_time, status, created_at, updated_at
 		FROM bookings
 		WHERE room_id = $1
 		ORDER BY start_time ASC
@@ -267,30 +325,7 @@ func (r *bookingRepository) GetByRoomID(ctx context.Context, roomID int64) ([]mo
 	}
 	defer rows.Close()
 
-	bookings := make([]model.Booking, 0)
-	for rows.Next() {
-		var booking model.Booking
-		err := rows.Scan(
-			&booking.ID,
-			&booking.UserID,
-			&booking.RoomID,
-			&booking.Purpose,
-			&booking.StartTime,
-			&booking.EndTime,
-			&booking.Status,
-			&booking.CreatedAt,
-		)
-		if err != nil {
-			return nil, err
-		}
-		bookings = append(bookings, booking)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return bookings, nil
+	return scanBookings(rows)
 }
 
 // CheckAvailability memeriksa apakah suatu ruangan tersedia (tidak ada bentrok jadwal dengan status pending/approved).
@@ -321,8 +356,18 @@ func (r *bookingRepository) CheckAvailability(ctx context.Context, roomID int64,
 	return !conflictExists, nil
 }
 
-// UpdateStatus mengubah status booking dan mencatat log audit ke booking_logs secara atomik dalam satu transaksi.
+// UpdateStatus mengubah status booking, memperbarui updated_at, dan mencatat log audit ke booking_logs secara atomik dalam satu transaksi.
 func (r *bookingRepository) UpdateStatus(ctx context.Context, bookingID int64, toStatus string, log *model.BookingLog) error {
+	if bookingID <= 0 {
+		return ErrInvalidBookingData
+	}
+	if log == nil {
+		return ErrBookingLogRequired
+	}
+	if log.ActorID <= 0 {
+		return ErrInvalidBookingData
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -346,17 +391,14 @@ func (r *bookingRepository) UpdateStatus(ctx context.Context, bookingID int64, t
 	}
 
 	// 2. Validasi konsistensi status dan proteksi status terminal
-	// Status tidak boleh berubah ke status yang sama
 	if currentStatus == toStatus {
 		return ErrInvalidStatusTransition
 	}
 
-	// Status terminal (rejected, cancelled) bersifat final dan tidak boleh diubah kembali
 	if currentStatus == "rejected" || currentStatus == "cancelled" {
 		return ErrInvalidStatusTransition
 	}
 
-	// Evaluasi seluruh matriks transisi resmi
 	switch currentStatus {
 	case "pending":
 		if toStatus != "approved" && toStatus != "rejected" && toStatus != "cancelled" {
@@ -371,50 +413,58 @@ func (r *bookingRepository) UpdateStatus(ctx context.Context, bookingID int64, t
 	}
 
 	// Jika log menyertakan status asal yang diharapkan (optimistic check), verifikasi kesesuaiannya dengan status aktual di basis data
-	if log != nil && log.FromStatus != nil && *log.FromStatus != "" && *log.FromStatus != currentStatus {
+	if log.FromStatus != nil && *log.FromStatus != "" && *log.FromStatus != currentStatus {
 		return ErrInvalidStatusTransition
 	}
 
-	// 3. Perbarui status booking
+	// 3. Perbarui status booking dan timestamp updated_at
 	updateQuery := `
 		UPDATE bookings
-		SET status = $1
+		SET status = $1,
+		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $2
 	`
 	_, err = tx.ExecContext(ctx, updateQuery, toStatus, bookingID)
 	if err != nil {
-		return err
+		return mapBookingConstraintError(err, ErrInvalidBookingData)
 	}
 
 	// 4. Catat audit trail ke booking_logs
-	if log != nil {
-		log.BookingID = bookingID
-		log.FromStatus = &currentStatus
-		log.ToStatus = toStatus
-		insertLogQuery := `
-			INSERT INTO booking_logs (booking_id, actor_id, from_status, to_status, note)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, created_at
-		`
-		err = tx.QueryRowContext(
-			ctx,
-			insertLogQuery,
-			log.BookingID,
-			log.ActorID,
-			log.FromStatus,
-			log.ToStatus,
-			log.Note,
-		).Scan(&log.ID, &log.CreatedAt)
-		if err != nil {
-			return err
-		}
+	log.BookingID = bookingID
+	log.FromStatus = &currentStatus
+	log.ToStatus = toStatus
+	insertLogQuery := `
+		INSERT INTO booking_logs (booking_id, actor_id, from_status, to_status, note)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, created_at
+	`
+	err = tx.QueryRowContext(
+		ctx,
+		insertLogQuery,
+		log.BookingID,
+		log.ActorID,
+		log.FromStatus,
+		log.ToStatus,
+		log.Note,
+	).Scan(&log.ID, &log.CreatedAt)
+	if err != nil {
+		return mapBookingConstraintError(err, ErrUserNotFound)
 	}
 
 	return tx.Commit()
 }
 
-// GetLogsByBookingID mengambil riwayat kronologis perubahan status booking.
+// GetLogsByBookingID mengambil riwayat kronologis perubahan status booking setelah memverifikasi keberadaan booking.
 func (r *bookingRepository) GetLogsByBookingID(ctx context.Context, bookingID int64) ([]model.BookingLog, error) {
+	var exists bool
+	existsQuery := `SELECT EXISTS (SELECT 1 FROM bookings WHERE id = $1)`
+	if err := r.db.QueryRowContext(ctx, existsQuery, bookingID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrBookingNotFound
+	}
+
 	query := `
 		SELECT id, booking_id, actor_id, from_status, to_status, note, created_at
 		FROM booking_logs
@@ -451,4 +501,24 @@ func (r *bookingRepository) GetLogsByBookingID(ctx context.Context, bookingID in
 	}
 
 	return logs, nil
+}
+
+// IsApproverAssigned memeriksa apakah approver ditugaskan untuk mengelola ruangan tertentu pada tabel approver_rooms.
+func (r *bookingRepository) IsApproverAssigned(ctx context.Context, approverID, roomID int64) (bool, error) {
+	query := `
+		SELECT EXISTS (
+			SELECT 1
+			FROM approver_rooms
+			WHERE approver_id = $1
+			  AND room_id = $2
+		)
+	`
+
+	var assigned bool
+	err := r.db.QueryRowContext(ctx, query, approverID, roomID).Scan(&assigned)
+	if err != nil {
+		return false, err
+	}
+
+	return assigned, nil
 }
