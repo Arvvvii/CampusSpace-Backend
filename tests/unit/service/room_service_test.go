@@ -1,4 +1,4 @@
-package service
+package service_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
+	"github.com/Arvvvii/CampusSpace-Backend/app/service"
 )
 
 // mockRoomRepository adalah mock murni Go tanpa koneksi ke database fisik.
@@ -56,7 +57,7 @@ func (m *mockRoomRepository) Deactivate(ctx context.Context, id int64) error {
 
 func TestCreateRoom_ValidationRules(t *testing.T) {
 	mockRepo := &mockRoomRepository{}
-	svc := NewRoomService(mockRepo)
+	svc := service.NewRoomService(mockRepo)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -67,7 +68,7 @@ func TestCreateRoom_ValidationRules(t *testing.T) {
 		{
 			name:        "nil request",
 			req:         nil,
-			expectedErr: ErrNilRequest,
+			expectedErr: service.ErrNilRequest,
 		},
 		{
 			name: "empty code",
@@ -77,7 +78,7 @@ func TestCreateRoom_ValidationRules(t *testing.T) {
 				Building: "Gedung A",
 				Capacity: 30,
 			},
-			expectedErr: ErrCodeRequired,
+			expectedErr: service.ErrCodeRequired,
 		},
 		{
 			name: "empty name",
@@ -87,7 +88,7 @@ func TestCreateRoom_ValidationRules(t *testing.T) {
 				Building: "Gedung A",
 				Capacity: 30,
 			},
-			expectedErr: ErrNameRequired,
+			expectedErr: service.ErrNameRequired,
 		},
 		{
 			name: "empty building",
@@ -97,7 +98,7 @@ func TestCreateRoom_ValidationRules(t *testing.T) {
 				Building: "   ",
 				Capacity: 30,
 			},
-			expectedErr: ErrBuildingRequired,
+			expectedErr: service.ErrBuildingRequired,
 		},
 		{
 			name: "capacity zero or negative",
@@ -107,7 +108,7 @@ func TestCreateRoom_ValidationRules(t *testing.T) {
 				Building: "Gedung A",
 				Capacity: 0,
 			},
-			expectedErr: ErrInvalidCapacity,
+			expectedErr: service.ErrInvalidCapacity,
 		},
 	}
 
@@ -129,7 +130,7 @@ func TestCreateRoom_Success(t *testing.T) {
 			return nil
 		},
 	}
-	svc := NewRoomService(mockRepo)
+	svc := service.NewRoomService(mockRepo)
 
 	req := &model.CreateRoomRequest{
 		Code:     "AULA-01",
@@ -153,9 +154,9 @@ func TestCreateRoom_Success(t *testing.T) {
 
 func TestGetRoomByID(t *testing.T) {
 	t.Run("invalid id", func(t *testing.T) {
-		svc := NewRoomService(&mockRoomRepository{})
+		svc := service.NewRoomService(&mockRoomRepository{})
 		_, err := svc.GetRoomByID(context.Background(), 0)
-		if !errors.Is(err, ErrInvalidID) {
+		if !errors.Is(err, service.ErrInvalidID) {
 			t.Errorf("expected ErrInvalidID, got %v", err)
 		}
 	})
@@ -166,7 +167,7 @@ func TestGetRoomByID(t *testing.T) {
 				return nil, repository.ErrRoomNotFound
 			},
 		}
-		svc := NewRoomService(mockRepo)
+		svc := service.NewRoomService(mockRepo)
 		_, err := svc.GetRoomByID(context.Background(), 99)
 		if !errors.Is(err, repository.ErrRoomNotFound) {
 			t.Errorf("expected ErrRoomNotFound, got %v", err)
@@ -176,9 +177,9 @@ func TestGetRoomByID(t *testing.T) {
 
 func TestDeactivateRoom(t *testing.T) {
 	t.Run("invalid id", func(t *testing.T) {
-		svc := NewRoomService(&mockRoomRepository{})
+		svc := service.NewRoomService(&mockRoomRepository{})
 		err := svc.DeactivateRoom(context.Background(), -1)
-		if !errors.Is(err, ErrInvalidID) {
+		if !errors.Is(err, service.ErrInvalidID) {
 			t.Errorf("expected ErrInvalidID, got %v", err)
 		}
 	})
@@ -189,7 +190,7 @@ func TestDeactivateRoom(t *testing.T) {
 				return nil
 			},
 		}
-		svc := NewRoomService(mockRepo)
+		svc := service.NewRoomService(mockRepo)
 		err := svc.DeactivateRoom(context.Background(), 1)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
