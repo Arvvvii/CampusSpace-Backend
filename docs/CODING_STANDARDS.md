@@ -84,12 +84,16 @@ Tanggung jawab & aturan repository:
 - Unit test business rules tidak boleh bergantung pada PostgreSQL atau HTTP request (gunakan mock/fake repository).
 - Pola constructor/dependency injection mengikuti implementasi project yang disepakati; jangan membuat pola baru tanpa kebutuhan.
 
-## 5. Route dan batas layer
+## 5. Route, Middleware, dan Batas Layer
 
-- Route Fiber berada di `route/` (`route/room.go`, `route/booking.go`).
-- `route/room.go` dan `route/booking.go` memetakan HTTP request ke service menggunakan response envelope standar.
-- `main.go` melakukan dependency wiring dan mendaftarkan route (`RegisterRoomRoutes`, dan `RegisterBookingRoutes` setelah integrasi Booking selesai). `helper/response.go` dan `route/route.go` merupakan opsi perapihan struktur apabila disepakati tim sesuai Modul 4.
-- Jangan memindahkan business rules atau SQL ke route.
+- Route Fiber berada di `route/` dengan pembagian target:
+  - `route/route.go` *(target satu pintu registrasi — belum dibuat di kode)*: mendaftarkan seluruh endpoint dan memasang middleware.
+  - `route/room.go`: endpoint khusus Rooms.
+  - `route/booking.go`: endpoint khusus Bookings.
+  - Jangan menggabungkan seluruh implementasi endpoint ke satu file.
+- Pada kode aktual `56a099e`, `main.go` masih memanggil `route.RegisterRoomRoutes` dan `route.RegisterBookingRoutes` secara langsung. Saat `route/route.go` diimplementasikan (dikoordinasikan Arvi), `main.go` cukup memanggil satu fungsi registrasi route terpusat.
+- Middleware berada di `middleware/` (saat ini masih `.gitkeep`): bedakan middleware dasar aplikasi (logging/recovery/konteks request sesuai kebutuhan arsitektur tanpa dependency baru) dengan middleware autentikasi/otorisasi berbasis JWT/session yang masih *future scope*.
+- Jangan memindahkan business rules atau query SQL ke route.
 - Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`. *(Catatan audit: penamaan internal struct `RoomHandler`/`BookingHandler` pada implementasi existing sebaiknya tidak dijadikan pola baru dan dapat dirapikan bila tim sepakat).*
 - Repository dan business rules tidak boleh bergantung pada Fiber context.
 
@@ -138,9 +142,18 @@ Pemetaan status:
 - Bungkus error internal dengan konteks yang berguna untuk log.
 - Jangan mengubah error menjadi sukses atau mengabaikannya.
 
-## 9. Pemeriksaan kualitas
+## 9. Struktur Testing dan Pemeriksaan Kualitas
 
-Sebelum commit:
+### Struktur Testing Aktual vs Target
+- **Struktur aktual di `main` (`56a099e`):**
+  - Unit tests: `app/service/room_service_test.go` dan `app/service/booking_service_test.go` (`package service`, murni Go dengan mock repository, tanpa PostgreSQL).
+  - Integration tests: `app/repository/room_repository_test.go`, `user_repository_test.go`, `booking_repository_test.go`, dan `test_helper_test.go` (`//go:build integration`, `package repository_test`, menggunakan `openSafeTestDB` yang memaksa database uji `campus_space_test`).
+- **Struktur target yang ditetapkan dokumentasi:**
+  - `tests/unit/` (misal `tests/unit/service/` dengan `package service_test`, tanpa PostgreSQL, memakai mock/fake repository).
+  - `tests/integration/` (misal `tests/integration/repository/` dengan `//go:build integration` & `package repository_test`, serta `tests/integration/route/` untuk E2E API test, wajib `campus_space_test`).
+- **Rencana migrasi file test:** Jangan memindahkan file test pada tahap dokumentasi ini; perpindahan dilakukan secara terkoordinasi antara Arvi, Marsha (integration test), dan Robithoh (unit test) dalam PR terpisah setelah disepakati.
+
+### Perintah Pemeriksaan (Sesuai Struktur Aktual `56a099e`)
 
 ```bash
 gofmt -w <file-go-yang-diubah>
@@ -151,13 +164,17 @@ git diff --check
 git status
 ```
 
-Untuk menjalankan integration test PostgreSQL (pastikan database uji `campus_space_test` terpisah dari development):
+Menjalankan integration test PostgreSQL (wajib diarahkan ke `campus_space_test`):
 
 ```bash
+# Struktur aktual saat ini:
 TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
+
+# Struktur target setelah migrasi folder tests/ disepakati:
+TEST_DB_NAME=campus_space_test go test -tags=integration -v ./tests/integration/...
 ```
 
-*(Catatan: jangan memindahkan file test ke folder lain secara massal tanpa koordinasi dengan anggota tim agar tidak memicu konflik PR).* Jalankan perintah yang relevan; jika database test belum tersedia, laporkan bahwa test integrasi belum dijalankan dan jangan mengklaim semuanya lulus.
+Jalankan perintah yang relevan; jika database test belum tersedia, laporkan bahwa test integrasi belum dijalankan dan jangan mengklaim semuanya lulus.
 
 ## 10. Aturan perubahan kontrak
 

@@ -5,12 +5,12 @@ API_SPEC.md — Spesifikasi REST API CampusSpace
 
 - Base URL pengembangan: `http://localhost:3000`
 - Content-Type request/response: `application/json`
-- Status ruang lingkup endpoint saat ini:
-  - **Implemented & Aktif di `main`:** Health check (`GET /`) dan CRUD `rooms` (`/rooms/*`).
-  - **Dalam Proses Integrasi (`dev/arvi` + Menunggu PR Marsha):** Model, `BookingService` (RBAC, zero-time, availability), `route/booking.go`, dan unit test sudah masuk `main` (PR #23), serta wiring `main.go` dan `docs/CampusSpace_Postman_Collection.json` telah disiapkan di `dev/arvi`. Namun operasi mutasi Booking secara *runtime* masih menunggu PR Marsha (`migrations/002`–`004`, `UserRepository.is_active`, `BookingRepository.IsApproverAssigned` & `updated_at`) sebelum integrasi penuh selesai dan diuji end-to-end.
-  - **Prioritas Finalisasi Disepakati (Rancangan Target — Belum Dikerjakan Sekarang):** `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, dikerjakan setelah Booking terintegrasi dan teruji).
-  - **Future Scope (Di Luar Prioritas Finalisasi):** Registrasi/login, JWT/session, authentication & authorization middleware (`middleware/`), API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
-- **Postman Collection:** [docs/CampusSpace_Postman_Collection.json](CampusSpace_Postman_Collection.json) telah disiapkan pada `dev/arvi` mengikuti kontrak endpoint aktif (Health, Rooms, Bookings) dan akan diverifikasi ulang end-to-end setelah PR Marsha masuk ke `main`.
+- Status ruang lingkup endpoint saat ini (`main` `56a099e`):
+  - **Terintegrasi di `main`:** Health check (`GET /`), CRUD `rooms` (`/rooms/*`), dan modul `bookings` (`/bookings/*` — PR #23 Robithoh, PR #24 wiring `main.go` & Postman Arvi, PR #26 `migrations/002`–`004` & repository Marsha). *Catatan verifikasi: pengujian gabungan penuh (integration test `campus_space_test` & live Postman pasca-PR #26) perlu dijalankan untuk verifikasi akhir.*
+  - **Target Arsitektur Berikutnya (Belum Diimplementasikan di Kode):** Pintu tunggal registrasi endpoint & pemasangan middleware dasar pada `route/route.go` serta middleware dasar aplikasi di `middleware/`.
+  - **Prioritas Finalisasi Fungsional Berikutnya (Rancangan Target — Belum Dikerjakan Sekarang):** `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, `migrations/005`).
+  - **Future Scope (Di Luar Target Saat Ini):** Registrasi/login, JWT/session, authentication & authorization middleware berbasis token (`middleware/`), API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
+- **Postman Collection:** [docs/CampusSpace_Postman_Collection.json](CampusSpace_Postman_Collection.json) sudah tersedia di `main` (PR #24) mencakup Health, Rooms, dan Bookings. *(Catatan: deskripsi internal pada file JSON tersebut masih menyebut menunggu PR Marsha dan perlu diselaraskan saat verifikasi live pasca-PR #26).*
 
 Semua endpoint yang diimplementasikan harus menggunakan response envelope yang ditetapkan di `CODING_STANDARDS.md`:
 
@@ -187,9 +187,9 @@ Semua endpoint harus mengikuti envelope di `CODING_STANDARDS.md`.
 
 Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, atau informasi sensitif dalam response error.
 
-## 5. Modul Bookings *(Dalam Pengembangan / Perbaikan)*
+## 5. Modul Bookings *(Terintegrasi di `main` — Perlu Verifikasi Live/E2E Pasca-PR #26)*
 
-*Status: Route dan service booking sedang disempurnakan pada branch perbaikan, belum di-wire ke `main.go`, dan belum memiliki authentication/authorization middleware. Field `user_id`/`actor_id` pada contoh request hanya untuk kebutuhan pengujian sementara; nilainya tidak boleh dianggap sebagai identitas tepercaya untuk penggunaan produksi. Setelah auth tersedia, identitas aktor harus diambil dari authenticated request context.*
+*Status: Seluruh layer Booking (`migrations/002`–`004`, model, `UserRepository`, `BookingRepository`, `BookingService`, `route/booking.go`, dan wiring `main.go`) sudah masuk ke `main` (`56a099e`) melalui PR #23, PR #24, dan PR #26, namun belum memiliki authentication/authorization middleware berbasis JWT/session. Field `user_id`/`actor_id` pada request body bersifat fallback pengujian sementara (atau melalui `c.Locals("user_id")`) dan tidak aman untuk penggunaan produksi.*
 
 ### 5.1 Daftar Endpoint Booking
 
