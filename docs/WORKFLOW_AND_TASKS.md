@@ -131,10 +131,9 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 - **Target Route & Middleware:**
   - `route/route.go` *(target)* menjadi satu pintu registrasi seluruh endpoint (`GET /`, `/rooms/*`, `/bookings/*`) dan pemasangan middleware, memanggil `route/room.go` dan `route/booking.go` yang tetap terpisah.
   - `middleware/` *(target)* memisahkan middleware dasar aplikasi non-JWT (misal request logger/recovery/konteks sesuai kesepakatan tim) dari middleware autentikasi/otorisasi JWT (*future scope*).
-- **Struktur Test Aktual vs Target (`tests/unit/` & `tests/integration/`):**
-  - **Aktual saat ini (`56a099e`):** Unit test berada di `app/service/*_test.go` (`package service`) dan integration test berada di `app/repository/*_test.go` (`//go:build integration`, `package repository_test`, memakai `openSafeTestDB` → `campus_space_test`).
-  - **Target struktur:** `tests/unit/` (menguji business rules/service tanpa PostgreSQL dengan mock/fake repository, `package service_test`) dan `tests/integration/` (menguji repository & PostgreSQL dengan `//go:build integration` dan wajib `campus_space_test`).
-  - **Rencana migrasi terkoordinasi:** Perpindahan file test dilakukan dalam PR khusus yang disepakati bersama **Marsha** (`app/repository/*_test.go` → `tests/integration/repository/`) dan **Robithoh** (`app/service/*_test.go` → `tests/unit/service/`), bukan dicampur dengan PR fitur lain.
+- **Struktur Test (`tests/unit/` & `tests/integration/`):**
+  - **Integration tests (`tests/integration/repository/`):** Seluruh integration test repository (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) telah dipindahkan ke `tests/integration/repository/` dengan `//go:build integration`, `package repository_test`, dan `openSafeTestDB` → `campus_space_test`. Command: `$env:TEST_DB_NAME="campus_space_test"; go test -tags=integration -count=1 -v ./tests/integration/repository`.
+  - **Unit tests (`tests/unit/service/` target):** Unit test service saat ini masih berada di `app/service/*_test.go` (command: `go test -count=1 ./...`). Direktori `tests/unit/service/` sudah disiapkan untuk migrasi unit test oleh **Robithoh** pada PR terpisah.
 
 ---
 
@@ -210,5 +209,5 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 - [ ] Tidak ada dependency baru (`jwt/v5`, `x/crypto`, Redis, Asynq) di `go.mod` tanpa persetujuan Arvi.
 - [ ] Tidak ada `.env` asli, `password_hash` terekspos JSON, atau credential di kode/commit.
 - [ ] Integration test aman memakai `campus_space_test` (tidak pernah default ke `campus_space`).
-- [ ] `gofmt` bersih, `go vet ./...`, `go build ./...`, unit test (`go test -count=1 ./...`), dan integration test (`TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository`) lulus sesuai ruang lingkup PR.
+- [ ] `gofmt` bersih, `go vet ./...`, `go build ./...`, unit test (`go test -count=1 ./...`), dan integration test (`TEST_DB_NAME=campus_space_test go test -tags=integration -count=1 -v ./tests/integration/repository`) lulus sesuai ruang lingkup PR.
 - [ ] Dokumentasi diperbarui jujur sesuai status aktual yang teruji.
