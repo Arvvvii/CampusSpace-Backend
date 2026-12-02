@@ -8,7 +8,7 @@ CampusSpace merupakan layanan backend REST API yang dirancang untuk membantu civ
 
 **Alasan pemilihan project:** Peminjaman ruangan dan laboratorium kampus yang dilakukan secara manual atau terpisah antarunit sering menimbulkan benturan jadwal (*double booking*), informasi ketersediaan yang tidak real-time, proses persetujuan yang tidak terpusat, ketiadaan *audit trail*, serta hak akses yang tidak terkontrol. CampusSpace menjawab kebutuhan tersebut dengan backend terpusat berbasis Go, Fiber v2, dan PostgreSQL yang menerapkan transaksi ACID, row-level locking, RBAC bisnis, serta pencatatan `booking_logs`.
 
-**Alur sistem singkat:** Request HTTP masuk melalui layer `middleware` (pemeriksaan request) → `route` (`route/route.go` sebagai pintu tunggal target menuju `route/room.go` dan `route/booking.go`) → `app/service` (validasi business rules & RBAC) → `app/repository` (query parameterized SQL & transaksi) → PostgreSQL.
+**Alur sistem singkat:** Request HTTP masuk melalui layer `middleware` (`Recover`, `RequestID`, `Logger`) → `route` (`route/route.go` sebagai pintu tunggal menuju `route/room.go` dan `route/booking.go`) → `app/service` (validasi business rules & RBAC) → `app/repository` (query parameterized SQL & transaksi) → PostgreSQL.
 
 ## 2. Teknologi
 
@@ -54,14 +54,8 @@ CampusSpace merupakan layanan backend REST API yang dirancang untuk membantu civ
   - Pengajuan booking baru (`POST /bookings/`) dengan pencegahan *double booking* (`SELECT ... FOR UPDATE`) dan initial log atomik.
   - Daftar, filter, detail (`updated_at`), dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs`).
   - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC, kepemilikan student, dan penugasan `approver_rooms` (`migrations/004`).
-  - Wiring lengkap di `main.go`, pengaman database uji `campus_space_test` (`app/repository/test_helper_test.go`), dan [docs/CampusSpace_Postman_Collection.json](docs/CampusSpace_Postman_Collection.json).
-  - *(Catatan verifikasi: pengujian integration test PostgreSQL dan uji live Postman pasca-PR #26 perlu dijalankan untuk verifikasi end-to-end akhir).*
-
-### Target perapihan arsitektur berikutnya *(Belum Diimplementasikan di Kode)*
-
-- **Satu pintu registrasi route (`route/route.go`):** Memusatkan pendaftaran seluruh endpoint (`route/room.go` dan `route/booking.go` tetap terpisah) serta pemasangan middleware.
-- **Middleware dasar aplikasi (`middleware/`):** Middleware non-JWT yang dibutuhkan arsitektur (terpisah dari autentikasi/JWT yang masih *future scope*).
-- **Struktur folder testing target (`tests/unit/` & `tests/integration/`):** Migrasi terkoordinasi dari `app/service/*_test.go` dan `app/repository/*_test.go` bersama Marsha & Robithoh.
+  - Wiring lengkap melalui satu pintu `route/route.go` (`RegisterRoutes`) & middleware dasar non-JWT `middleware/middleware.go` (`Recover`, `RequestID`, `Logger`), struktur testing terpisah (`tests/unit/service/` & `tests/integration/repository/` dengan pengaman `campus_space_test`), serta [docs/CampusSpace_Postman_Collection.json](docs/CampusSpace_Postman_Collection.json).
+  - *Sudah diverifikasi penuh:* `go build ./...`, `go vet ./...`, unit tests (`./tests/unit/...`), integration tests PostgreSQL (`./tests/integration/repository`), dan pengujian live end-to-end menggunakan Postman Collection.
 
 ### Prioritas finalisasi fungsional berikutnya *(Rancangan Target)*
 
@@ -243,7 +237,7 @@ Jalankan server:
 go run .
 ```
 
-Menjalankan pemeriksaan dan pengujian (struktur aktual `56a099e`; struktur target setelah migrasi folder test adalah `tests/unit/` dan `tests/integration/`):
+Menjalankan pemeriksaan dan pengujian:
 
 ```bash
 # Verifikasi kompilasi dan analisis statis
@@ -251,10 +245,13 @@ go build ./...
 go vet ./...
 
 # Unit tests (murni Go dengan mock, tanpa PostgreSQL)
-go test -v -count=1 ./...
+go test -v -count=1 ./tests/unit/...
 
 # Integration tests repository (WAJIB pada database uji campus_space_test)
-TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
+# Bash / Git Bash:
+TEST_DB_NAME=campus_space_test go test -tags=integration -count=1 -v ./tests/integration/repository
+# PowerShell:
+# $env:TEST_DB_NAME="campus_space_test"; go test -tags=integration -count=1 -v ./tests/integration/repository
 ```
 
 ## 10. Anggota Kelompok
@@ -271,8 +268,8 @@ TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
 | --- | --- |
 | Struktur project Go/Fiber, `config`, koneksi PostgreSQL (`pgx/v5/stdlib`), Health check `GET /` | Terintegrasi di `main` |
 | CRUD Rooms (`/rooms/*`, `migrations/001`, soft delete) | Terintegrasi di `main` |
-| Modul Booking & User (`migrations/002`–`004`, model, repo + `openSafeTestDB`, service RBAC, route, wiring `main.go`, Postman Collection) | Terintegrasi di `main` (PR #23, #24, #26) — *perlu verifikasi integration DB & live Postman* |
-| Satu pintu registrasi `route/route.go` & middleware dasar non-JWT (`middleware/middleware.go`) | Diimplementasikan di `dev/arvi` (`Recover`, `RequestID`, `Logger`; Auth JWT tetap future scope) |
-| Migrasi struktur folder testing ke `tests/unit/` & `tests/integration/` | Target struktur *(perlu koordinasi Marsha & Robithoh)* |
+| Modul Booking & User (`migrations/002`–`004`, model, repo + `openSafeTestDB`, service RBAC, route, wiring `main.go`, Postman Collection) | Terintegrasi di `main` (PR #23, #24, #26) — terverifikasi unit, integration DB, & live Postman |
+| Satu pintu registrasi `route/route.go` & middleware dasar non-JWT (`middleware/middleware.go`) | Terintegrasi di `main` (PR #29: `Recover`, `RequestID`, `Logger`; Auth JWT tetap future scope) |
+| Migrasi struktur folder testing ke `tests/unit/` & `tests/integration/` | Terintegrasi di `main` (PR #28 `tests/integration/repository/` & PR #30 `tests/unit/service/`) |
 | `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Rancangan target *(belum diimplementasikan)* |
 | Auth/JWT, middleware token, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |

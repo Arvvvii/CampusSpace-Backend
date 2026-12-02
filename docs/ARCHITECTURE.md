@@ -69,18 +69,19 @@ main.go         Dependency wiring dan entry point
 Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`; struktur mengikuti Modul 4.
 
 **Struktur route & middleware:**
-- `route/route.go` *(diimplementasikan di `dev/arvi`)*: satu pintu registrasi seluruh endpoint (`RegisterRoutes`) dan pemasangan middleware dasar.
+- `route/route.go` *(sudah terintegrasi di `main`, PR #29)*: satu pintu registrasi seluruh endpoint (`RegisterRoutes`) dan pemasangan middleware dasar.
 - `route/room.go` *(sudah ada)*: endpoint khusus Rooms (`RegisterRoomRoutes`).
 - `route/booking.go` *(sudah ada)*: endpoint khusus Bookings (`RegisterBookingRoutes`).
-- `middleware/middleware.go` *(diimplementasikan di `dev/arvi`)*: memasang **middleware dasar aplikasi (non-JWT)** yaitu `Recover`, `RequestID`, dan `Logger` (tanpa mencatat body/header sensitif dan tanpa dependency eksternal baru). **Authentication & authorization berbasis JWT/session** tetap berstatus **Future Scope** (belum diimplementasikan).
+- `middleware/middleware.go` *(sudah terintegrasi di `main`, PR #29)*: memasang **middleware dasar aplikasi (non-JWT)** yaitu `Recover`, `RequestID`, dan `Logger` (tanpa mencatat body/header sensitif dan tanpa dependency eksternal baru). **Authentication & authorization berbasis JWT/session** tetap berstatus **Future Scope** (belum diimplementasikan).
 
-**Status implementasi package pada `main` saat ini (`56a099e`):**
+**Status implementasi package pada `main` saat ini (`f9e33e0`):**
 
-- **Sudah terintegrasi di `main`:**
+- **Sudah terintegrasi di `main` & terverifikasi:**
   - Fondasi `config/`, `database/`, health check `GET /`, serta CRUD Rooms (`migrations/001`, `room.go`, `room_repository.go`, `room_service.go`, `route/room.go`).
-  - Modul Users & Bookings: model (`app/model/user.go`, `booking.go`), service RBAC & validasi (`app/service/booking_service.go`), route (`route/booking.go`), dan unit tests `app/service/*_test.go` *(PR #23 Robithoh)*; wiring `main.go` & `docs/CampusSpace_Postman_Collection.json` *(PR #24 Arvi)*; `migrations/002`–`004` (`users.is_active`, `bookings.updated_at` + composite index, `approver_rooms`), `UserRepository`, `BookingRepository` (`IsApproverAssigned`, `FOR SHARE`/`FOR UPDATE`, `updated_at`), dan integration test dengan pengaman `openSafeTestDB` (`campus_space_test` di `app/repository/test_helper_test.go`) *(PR #26 Marsha)*.
-  - *Catatan verifikasi:* Pengujian gabungan penuh (integration test PostgreSQL & pengujian live Postman) pasca-merge PR #26 perlu dijalankan dan diverifikasi tersendiri sebelum dinyatakan lulus end-to-end.
-- **Target perapihan arsitektur berikutnya (belum diimplementasikan di kode):** `route/route.go` (satu pintu registrasi route & middleware), `middleware/` (middleware dasar aplikasi non-JWT), `helper/response.go` (bila disepakati), serta migrasi terkoordinasi struktur test ke `tests/unit/` dan `tests/integration/`.
+  - Modul Users & Bookings: model (`app/model/user.go`, `booking.go`), service RBAC & validasi (`app/service/booking_service.go`), route (`route/booking.go`) *(PR #23 Robithoh)*; wiring `main.go` & `docs/CampusSpace_Postman_Collection.json` *(PR #24 Arvi)*; `migrations/002`–`004` (`users.is_active`, `bookings.updated_at` + composite index, `approver_rooms`), `UserRepository`, `BookingRepository` (`IsApproverAssigned`, `FOR SHARE`/`FOR UPDATE`, `updated_at`), dan pengaman `openSafeTestDB` (`campus_space_test`) *(PR #26 Marsha)*.
+  - Satu pintu registrasi `route/route.go` (`RegisterRoutes`) dan middleware dasar aplikasi non-JWT `middleware/middleware.go` (`Recover`, `RequestID`, `Logger`) *(PR #29 Arvi)*.
+  - Struktur folder testing terpisah: integration tests di `tests/integration/repository/` *(PR #28 Arvi)* dan unit tests di `tests/unit/service/` *(PR #30 Robithoh)*.
+  - *Verifikasi akhir:* `go build ./...`, `go vet ./...`, unit tests (`./tests/unit/...`), integration tests PostgreSQL (`./tests/integration/repository` pada `campus_space_test`), dan pengujian live end-to-end menggunakan Postman Collection telah dijalankan dan lulus.
 - **Prioritas finalisasi fungsional berikutnya (belum diimplementasikan):** `Idempotency-Key` pada `POST /bookings/` dan tabel PostgreSQL `idempotency_keys` (`migrations/005`).
 - **Future scope (di luar target saat ini):** Registrasi/login, JWT/session, middleware auth/RBAC berbasis token, API manajemen user & penugasan approver, Transactional Outbox, Outbox Relay, Redis, Asynq, dan Notification Worker. *(Dependency JWT/crypto maupun Redis/Asynq tidak boleh ditambahkan ke `go.mod` tanpa persetujuan tim).*
 

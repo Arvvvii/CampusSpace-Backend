@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CampusSpace Backend API",
-    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), dan Modul Bookings sesuai docs/API_SPEC.md. Catatan: endpoint mutasi Booking (POST /bookings/ & PATCH /bookings/:id/status) memerlukan PR database & repository Marsha (migrations/002-004, users.is_active, bookings.updated_at, approver_rooms) agar berjalan penuh end-to-end. Fitur Idempotency-Key dan Auth/JWT belum diimplementasikan.",
+    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), dan Modul Bookings lengkap (migrations/001-004, RBAC, approver_rooms, overlap/status transition) sesuai docs/API_SPEC.md. Fitur Idempotency-Key dan Auth/JWT belum diimplementasikan.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
