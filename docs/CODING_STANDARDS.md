@@ -144,16 +144,11 @@ Pemetaan status:
 
 ## 9. Struktur Testing dan Pemeriksaan Kualitas
 
-### Struktur Testing Aktual vs Target
-- **Struktur aktual di `main` (`56a099e`):**
-  - Unit tests: `app/service/room_service_test.go` dan `app/service/booking_service_test.go` (`package service`, murni Go dengan mock repository, tanpa PostgreSQL).
-  - Integration tests: `app/repository/room_repository_test.go`, `user_repository_test.go`, `booking_repository_test.go`, dan `test_helper_test.go` (`//go:build integration`, `package repository_test`, menggunakan `openSafeTestDB` yang memaksa database uji `campus_space_test`).
-- **Struktur target yang ditetapkan dokumentasi:**
-  - `tests/unit/` (misal `tests/unit/service/` dengan `package service_test`, tanpa PostgreSQL, memakai mock/fake repository).
-  - `tests/integration/` (misal `tests/integration/repository/` dengan `//go:build integration` & `package repository_test`, serta `tests/integration/route/` untuk E2E API test, wajib `campus_space_test`).
-- **Rencana migrasi file test:** Jangan memindahkan file test pada tahap dokumentasi ini; perpindahan dilakukan secara terkoordinasi antara Arvi, Marsha (integration test), dan Robithoh (unit test) dalam PR terpisah setelah disepakati.
+### Struktur Testing Aktual & Target
+- **Integration tests (`tests/integration/repository/`):** Sudah dipindahkan ke `tests/integration/repository/` (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) dengan build tag `//go:build integration`, `package repository_test`, dan pengaman `openSafeTestDB` yang memaksa database uji `campus_space_test` (memverifikasi `SELECT current_database()`).
+- **Unit tests (`app/service/` → target `tests/unit/service/`):** Saat ini masih berada di `app/service/room_service_test.go` dan `app/service/booking_service_test.go` (`package service`, murni Go dengan mock repository, tanpa PostgreSQL). Folder `tests/unit/service/` sudah disiapkan sebagai lokasi target migrasi unit test oleh Robithoh.
 
-### Perintah Pemeriksaan (Sesuai Struktur Aktual `56a099e`)
+### Perintah Pemeriksaan
 
 ```bash
 gofmt -w <file-go-yang-diubah>
@@ -166,12 +161,14 @@ git status
 
 Menjalankan integration test PostgreSQL (wajib diarahkan ke `campus_space_test`):
 
-```bash
-# Struktur aktual saat ini:
-TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
+```powershell
+$env:TEST_DB_NAME="campus_space_test"
+go test -tags=integration -count=1 -v ./tests/integration/repository
+```
 
-# Struktur target setelah migrasi folder tests/ disepakati:
-TEST_DB_NAME=campus_space_test go test -tags=integration -v ./tests/integration/...
+```bash
+# Bash / Git Bash:
+TEST_DB_NAME=campus_space_test go test -tags=integration -count=1 -v ./tests/integration/repository
 ```
 
 Jalankan perintah yang relevan; jika database test belum tersedia, laporkan bahwa test integrasi belum dijalankan dan jangan mengklaim semuanya lulus.
