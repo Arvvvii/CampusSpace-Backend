@@ -7,35 +7,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
-	"github.com/Arvvvii/CampusSpace-Backend/config"
-	"github.com/Arvvvii/CampusSpace-Backend/database"
 )
 
 func setupTestDB(t *testing.T) (*sql.DB, repository.RoomRepository) {
 	t.Helper()
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Gagal memuat konfigurasi: %v", err)
-	}
-
-	// Memungkinkan penentuan database uji terpisah melalui environment variable TEST_DB_NAME
-	if testDB := os.Getenv("TEST_DB_NAME"); testDB != "" {
-		cfg.Database.Name = testDB
-	}
-
-	db, err := database.NewPostgresDB(cfg.Database)
-	if err != nil {
-		t.Fatalf("Gagal terhubung ke database PostgreSQL (%s:%d/%s): %v",
-			cfg.Database.Host, cfg.Database.Port, cfg.Database.Name, err)
-	}
-
+	db := openSafeTestDB(t)
 	repo := repository.NewRoomRepository(db)
 	return db, repo
 }

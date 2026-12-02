@@ -7,36 +7,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
-	"github.com/Arvvvii/CampusSpace-Backend/config"
-	"github.com/Arvvvii/CampusSpace-Backend/database"
 )
 
 func setupUserTestDB(t *testing.T) (*sql.DB, repository.UserRepository) {
 	t.Helper()
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Gagal memuat konfigurasi: %v", err)
-	}
-
-	if testDB := os.Getenv("TEST_DB_NAME"); testDB != "" {
-		cfg.Database.Name = testDB
-	} else {
-		cfg.Database.Name = "campus_space_test"
-	}
-
-	db, err := database.NewPostgresDB(cfg.Database)
-	if err != nil {
-		t.Fatalf("Gagal terhubung ke database PostgreSQL (%s:%d/%s): %v",
-			cfg.Database.Host, cfg.Database.Port, cfg.Database.Name, err)
-	}
-
+	db := openSafeTestDB(t)
 	repo := repository.NewUserRepository(db)
 	return db, repo
 }
@@ -45,7 +26,7 @@ func uniqueUserEmail(prefix string) string {
 	return fmt.Sprintf("%s_%d@test.campus.ac.id", prefix, time.Now().UnixNano())
 }
 
-// 1. Uji Create User — data tersimpan, ID digenerate, CreatedAt terisi
+// 1. Uji Create User — data tersimpan, ID digenerate, IsActive dan CreatedAt terisi
 func TestUserRepository_Create(t *testing.T) {
 	db, repo := setupUserTestDB(t)
 	ctx := context.Background()
@@ -56,6 +37,7 @@ func TestUserRepository_Create(t *testing.T) {
 		Email:        email,
 		PasswordHash: "$2a$10$abcdef1234567890",
 		Role:         "student",
+		IsActive:     true,
 	}
 
 	err := repo.Create(ctx, user)
@@ -72,12 +54,15 @@ func TestUserRepository_Create(t *testing.T) {
 	if user.ID <= 0 {
 		t.Errorf("ID user harus lebih besar dari 0, didapat: %d", user.ID)
 	}
+	if !user.IsActive {
+		t.Error("IsActive user harus true")
+	}
 	if user.CreatedAt.IsZero() {
 		t.Error("CreatedAt user tidak boleh bernilai zero time")
 	}
 }
 
-// 2. Uji GetByID User — data yang diambil sesuai dengan yang disimpan
+// 2. Uji GetByID User — data yang diambil sesuai dengan yang disimpan termasuk is_active
 func TestUserRepository_GetByID(t *testing.T) {
 	db, repo := setupUserTestDB(t)
 	ctx := context.Background()
@@ -88,6 +73,7 @@ func TestUserRepository_GetByID(t *testing.T) {
 		Email:        email,
 		PasswordHash: "$2a$10$passwordhashapprover",
 		Role:         "approver",
+		IsActive:     true,
 	}
 
 	err := repo.Create(ctx, user)
@@ -121,6 +107,9 @@ func TestUserRepository_GetByID(t *testing.T) {
 	if found.Role != user.Role {
 		t.Errorf("Role tidak cocok: ekspektasi %q, didapat %q", user.Role, found.Role)
 	}
+	if !found.IsActive {
+		t.Errorf("IsActive tidak cocok: ekspektasi true, didapat %v", found.IsActive)
+	}
 }
 
 // 3. Uji GetByID User NotFound — ID tidak terdaftar mengembalikan ErrUserNotFound
@@ -137,7 +126,7 @@ func TestUserRepository_GetByID_NotFound(t *testing.T) {
 	}
 }
 
-// 4. Uji GetByEmail User — data yang diambil berdasarkan email sesuai
+// 4. Uji GetByEmail User — data yang diambil berdasarkan email sesuai termasuk is_active
 func TestUserRepository_GetByEmail(t *testing.T) {
 	db, repo := setupUserTestDB(t)
 	ctx := context.Background()
@@ -148,6 +137,7 @@ func TestUserRepository_GetByEmail(t *testing.T) {
 		Email:        email,
 		PasswordHash: "$2a$10$adminhashpassword",
 		Role:         "admin",
+		IsActive:     true,
 	}
 
 	err := repo.Create(ctx, user)
@@ -171,6 +161,9 @@ func TestUserRepository_GetByEmail(t *testing.T) {
 	}
 	if found.Email != user.Email {
 		t.Errorf("Email tidak cocok: ekspektasi %q, didapat %q", user.Email, found.Email)
+	}
+	if !found.IsActive {
+		t.Errorf("IsActive tidak cocok: ekspektasi true, didapat %v", found.IsActive)
 	}
 }
 
@@ -199,6 +192,7 @@ func TestUserRepository_DuplicateEmail(t *testing.T) {
 		Email:        email,
 		PasswordHash: "hash1",
 		Role:         "student",
+		IsActive:     true,
 	}
 
 	err := repo.Create(ctx, user1)
@@ -214,13 +208,86 @@ func TestUserRepository_DuplicateEmail(t *testing.T) {
 
 	user2 := &model.User{
 		Name:         "User Kedua",
-		Email:        email, // Email yang sama persis
+		Email:        email,
 		PasswordHash: "hash2",
 		Role:         "student",
+		IsActive:     true,
 	}
 
 	err = repo.Create(ctx, user2)
 	if !errors.Is(err, repository.ErrDuplicateEmail) {
 		t.Fatalf("Ekspektasi ErrDuplicateEmail, didapat error: %v", err)
+	}
+}
+
+// 7. Uji User Nonaktif — is_active = false tersimpan dan terbaca konsisten di GetByID dan GetByEmail
+func TestUserRepository_InactiveUser(t *testing.T) {
+	db, repo := setupUserTestDB(t)
+	ctx := context.Background()
+
+	email := uniqueUserEmail("inactive")
+	user := &model.User{
+		Name:         "User Nonaktif",
+		Email:        email,
+		PasswordHash: "hash_inactive",
+		Role:         "student",
+		IsActive:     false,
+	}
+
+	if err := repo.Create(ctx, user); err != nil {
+		t.Fatalf("repo.Create user nonaktif gagal: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if user.ID > 0 {
+			_, _ = db.Exec("DELETE FROM users WHERE id = $1", user.ID)
+		}
+	})
+
+	if user.IsActive {
+		t.Error("IsActive seharusnya false setelah Create")
+	}
+
+	byID, err := repo.GetByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetByID gagal: %v", err)
+	}
+	if byID.IsActive {
+		t.Error("GetByID seharusnya mengembalikan IsActive = false")
+	}
+
+	byEmail, err := repo.GetByEmail(ctx, email)
+	if err != nil {
+		t.Fatalf("GetByEmail gagal: %v", err)
+	}
+	if byEmail.IsActive {
+		t.Error("GetByEmail seharusnya mengembalikan IsActive = false")
+	}
+}
+
+// 8. Uji Role CHECK constraint — role di luar daftar resmi dipetakan ke ErrInvalidUserRole
+func TestUserRepository_InvalidRole(t *testing.T) {
+	db, repo := setupUserTestDB(t)
+	ctx := context.Background()
+
+	user := &model.User{
+		Name:         "User Role Invalid",
+		Email:        uniqueUserEmail("badrole"),
+		PasswordHash: "hash_badrole",
+		Role:         "guest",
+		IsActive:     true,
+	}
+
+	err := repo.Create(ctx, user)
+	if err == nil {
+		t.Cleanup(func() {
+			if user.ID > 0 {
+				_, _ = db.Exec("DELETE FROM users WHERE id = $1", user.ID)
+			}
+		})
+		t.Fatal("Ekspektasi error CHECK constraint role, tetapi sukses")
+	}
+	if !errors.Is(err, repository.ErrInvalidUserRole) {
+		t.Fatalf("Ekspektasi ErrInvalidUserRole, didapat: %v", err)
 	}
 }
