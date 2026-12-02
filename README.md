@@ -60,7 +60,7 @@ Sistem ini bertujuan mempermudah pengelolaan inventaris ruangan, memeriksa keter
   - Pengajuan booking baru (`POST /bookings/`) dengan pencegahan *double booking* (`SELECT ... FOR UPDATE`) dan initial log atomik.
   - Daftar, filter, detail, dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs`).
   - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC, kepemilikan student, dan penugasan `approver_rooms`.
-  - *(Catatan aktual: kode dasar sudah ada di repository, namun pada `main` saat ini belum ter-wire di `main.go` dan sedang dilengkapi `users.is_active`, `bookings.updated_at`, `migrations/004`, RBAC service, serta perbaikan error mapping route).*
+  - *(Catatan aktual: PR #23 Robithoh untuk model, `BookingService` RBAC, `route/booking.go`, dan unit test sudah masuk `main`, serta wiring `main.go` dan `docs/CampusSpace_Postman_Collection.json` sudah disiapkan di `dev/arvi`; pengujian end-to-end penuh masih menunggu PR Marsha untuk `migrations/002`–`004`, `UserRepository.is_active`, dan `BookingRepository.IsApproverAssigned` + `updated_at`).*
 
 ### Prioritas finalisasi tahap berikutnya *(Rancangan Target)*
 

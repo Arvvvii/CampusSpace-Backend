@@ -23,17 +23,18 @@ Dokumen ini adalah **single source of truth** bagi **Arvi, Marsha, dan Robithoh*
 
 ---
 
-## 2. Status Implementasi Jujur Saat Ini (Basis `main` = `c2b63d8`)
+## 2. Status Implementasi Jujur Saat Ini (Basis `main` = `c5f6e18`, `dev/arvi`)
 
-| Komponen | Status Jujur pada `main` | Keterangan Aktual |
+| Komponen | Status Jujur | Keterangan Aktual |
 |---|---|---|
 | Fondasi, `config/`, `database/`, `main.go` Health Check `GET /` | **Sudah terintegrasi di `main`** | Terkompilasi dan aktif melayani `GET /`. |
 | Modul Rooms (`migrations/001`, `room.go`, `room_repository.go`, `room_service.go`, `route/room.go`) | **Sudah terintegrasi di `main`** | Terhubung di `main.go`, `go build ./...`, `go vet ./...`, dan unit test service lulus. |
-| Modul Booking & User (`002`–`004`, `user_repository.go`, `booking_repository.go`, `booking_service.go`, `route/booking.go`, wiring `main.go`) | **Dalam proses integrasi dan verifikasi** | Kode dasar ada di `main`, tetapi pada `main` saat ini belum ter-wire di `main.go`, belum ada `users.is_active`, `bookings.updated_at`, `approver_rooms` (`004`), RBAC service, maupun error mapping lengkap di `route/booking.go`. |
-| Referensi hasil audit di `stash@{0}` (`fbfaeae`) | **Aset referensi untuk pemulihan selektif** | Berisi perbaikan Booking/User, `004`, RBAC, unit/repo/E2E tests, dan Postman Collection, tetapi **belum masuk `main`**, belum diuji ulang setelah merge, serta mengandung penambahan `go.mod` (`golang-jwt/jwt/v5` & `x/crypto`) yang **dilarang** dipulihkan. |
-| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | **Rancangan target (belum masuk implementasi aktif)** | Dikerjakan pada fase berikutnya **setelah** Booking selesai diintegrasikan ke `main`, teruji, dan kontrak Idempotency disepakati. |
+| Model, Service, Route, & Unit Test Booking (Robithoh — PR #23 `c5f6e18`) | **Sudah terintegrasi di `main`** | `User.IsActive`, `Booking.UpdatedAt`, `ApproverRoom`, RBAC + zero-time + availability guards di `booking_service.go`, strict filter & error mapping di `route/booking.go`, serta unit test `booking_service_test.go` sudah masuk `main`. |
+| Wiring Booking di `main.go` & Postman Collection (Arvi — `dev/arvi`) | **Selesai di `dev/arvi` (belum merge ke `main`)** | `main.go` sudah me-wire `UserRepository`, `BookingRepository`, `BookingService`, dan `RegisterBookingRoutes`, serta `docs/CampusSpace_Postman_Collection.json` sudah tersedia. **Blocker runtime:** mutasi Booking (`POST /bookings/`, `PATCH /bookings/:id/status`) masih menunggu PR Marsha agar `users.is_active`, `bookings.updated_at`, dan `IsApproverAssigned` (`approver_rooms`) berfungsi penuh. |
+| Migration `002`–`004` & Repository Booking/User (Marsha — `dev/marsha`) | **Menunggu PR Marsha (`BLOCKER` E2E)** | `UserRepository` belum membaca `is_active` (sehingga `user.IsActive` masih default `false` saat runtime), `BookingRepository` belum punya `IsApproverAssigned` & `updated_at`, `migrations/004` belum dibuat, dan `room_repository_test.go` belum punya fallback `campus_space_test`. |
+| Referensi hasil audit di `stash@{0}` (`fbfaeae`) | **Aset referensi untuk pemulihan selektif** | **Jangan** `pop`/`apply` mentah; tetap simpan sebagai cadangan aman dan jangan memulihkan `go.mod` (`golang-jwt/jwt/v5` & `x/crypto`). |
+| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | **Rancangan target (belum masuk implementasi aktif)** | Dikerjakan pada fase berikutnya **setelah** PR Marsha masuk `main`, integrasi Booking teruji end-to-end, dan kontrak Idempotency disepakati. |
 | Autentikasi/JWT, `middleware/`, API manajemen user/approver, Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker | **Future scope (di luar target saat ini)** | Jangan dikerjakan dan jangan menambahkan dependency terkait selama scope saat ini belum selesai. |
-| `docs/CampusSpace_Postman_Collection.json` | **Belum ada di `main`** | Akan disinkronkan oleh Arvi setelah endpoint Booking terintegrasi di `main.go` dan diverifikasi. |
 
 ---
 
@@ -171,24 +172,24 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 - [ ] **7.** Lengkapi repository integration tests (`InactiveUser`, `OverlapRulesByStatus`, `CreateWithLock_Guards`, `IsApproverAssigned`, `AtomicRollback`, concurrency) dan jalankan pada `campus_space_test`.
 - [ ] **8.** Commit bertahap (*micro commits*), push `dev/marsha`, dan ajukan PR ke `main` untuk review Arvi.
 
-### Robithoh — **START NOW** (`dev/robithoh`)
-- [ ] **1.** Audit dan selaraskan model `User` (`IsActive`), `Booking` (`UpdatedAt`), `BookingLog`, dan `ApproverRoom` di `app/model/` sesuai kontrak Bagian 4.A.
-- [ ] **2.** Perbarui `NewBookingService(bookingRepo, userRepo, roomRepo)` dan business logic `app/service/booking_service.go`.
-- [ ] **3.** Tambahkan validasi zero timestamp (`ErrTimestampRequired`) bersama `StartTime < EndTime`.
-- [ ] **4.** Implementasikan RBAC penuh: hanya `student` aktif create & cancel milik sendiri; `approver` aktif terdaftar di `approver_rooms` approve/reject `pending`; `admin` ditolak; status terminal `rejected`/`cancelled` ditolak.
-- [ ] **5.** Implementasikan pengecekan keberadaan & keaktifan room pada `CheckRoomAvailability`.
-- [ ] **6.** Perbarui `route/booking.go`: strict validation filter `GET /bookings/` (`400`), error mapping lengkap (`400`/`403`/`404`/`409`/`422`/`500`), dan `resolveActorID` (`c.Locals("user_id")` dengan fallback body sementara).
-- [ ] **7.** Lengkapi unit tests murni Go di `app/service/` (tanpa DB) untuk semua skenario validasi, zero-time, RBAC, ownership, `approver_rooms`, conflict, dan status transitions, lalu jalankan `go test -count=1 ./...`.
-- [ ] **8.** Commit bertahap (*micro commits*), push `dev/robithoh`, dan ajukan PR ke `main` untuk review Arvi.
+### Robithoh — **SELESAI & MERGED KE `main`** (PR #23 `c5f6e18`)
+- [x] **1.** Audit dan selaraskan model `User` (`IsActive`), `Booking` (`UpdatedAt`), `BookingLog`, dan `ApproverRoom` di `app/model/` sesuai kontrak Bagian 4.A.
+- [x] **2.** Perbarui `NewBookingService(bookingRepo, userRepo, roomRepo)` dan business logic `app/service/booking_service.go`.
+- [x] **3.** Tambahkan validasi zero timestamp (`ErrTimestampRequired`) bersama `StartTime < EndTime`.
+- [x] **4.** Implementasikan RBAC penuh: hanya `student` aktif create & cancel milik sendiri; `approver` aktif terdaftar di `approver_rooms` approve/reject `pending`; `admin` ditolak; status terminal `rejected`/`cancelled` ditolak.
+- [x] **5.** Implementasikan pengecekan keberadaan & keaktifan room pada `CheckRoomAvailability`.
+- [x] **6.** Perbarui `route/booking.go`: strict validation filter `GET /bookings/` (`400`), error mapping lengkap (`400`/`403`/`404`/`409`/`422`/`500`), dan `resolveActorID` (`c.Locals("user_id")` dengan fallback body sementara).
+- [x] **7.** Lengkapi unit tests murni Go di `app/service/` (tanpa DB) untuk semua skenario validasi, zero-time, RBAC, ownership, `approver_rooms`, conflict, dan status transitions, lalu jalankan `go test -count=1 ./...`.
+- [x] **8.** Commit bertahap (*micro commits*), push `dev/robithoh`, dan merge PR #23 ke `main`.
 
-### Arvi — **START NOW** (`dev/arvi`)
-- [ ] **1.** Pastikan seluruh dokumentasi Markdown di `main` konsisten sebagai pedoman final (tanpa mengubah kode Go/SQL pada tahap dokumentasi).
-- [ ] **2.** Pastikan Marsha dan Robithoh dapat bekerja paralel di branch masing-masing sesuai kontrak Bagian 4.
-- [ ] **3.** Review PR Marsha (`dev/marsha`) dan PR Robithoh (`dev/robithoh`); bantu pemulihan selektif dari `stash@{0}` bila dibutuhkan dan sesuai ownership, tanpa memasukkan dependency `jwt/v5` atau `x/crypto`.
-- [ ] **4.** Integrasikan PR secara bertahap dan lakukan wiring Booking di `main.go` (`UserRepository`, `BookingRepository`, `BookingService`, `RegisterBookingRoutes`).
-- [ ] **5.** Jalankan verifikasi gabungan (`gofmt`, `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, integration test pada `campus_space_test`, dan E2E API test).
-- [ ] **6.** Buat/sinkronkan `docs/CampusSpace_Postman_Collection.json` setelah endpoint Booking benar-benar aktif dan teruji.
-- [ ] **7.** Merge seluruh perubahan terverifikasi ke `main` dan perbarui status dokumentasi (`README.md`, `SRS.md`, `API_SPEC.md`, `ARCHITECTURE.md`) sesuai bukti uji aktual.
+### Arvi — **PROGRESS DI `dev/arvi`**
+- [x] **1.** Pastikan seluruh dokumentasi Markdown di `main` konsisten sebagai pedoman final (PR #22 `edfc3ca`).
+- [x] **2.** Pastikan Marsha dan Robithoh dapat bekerja paralel di branch masing-masing sesuai kontrak Bagian 4.
+- [ ] **3.** Review PR Marsha (`dev/marsha`) *(PR #23 Robithoh sudah di-merge; **menunggu PR Marsha**)*.
+- [x] **4.** Lakukan wiring Booking di `main.go` (`UserRepository`, `BookingRepository`, `BookingService`, `RegisterBookingRoutes`) pada `dev/arvi`. *(Catatan runtime: eksekusi mutasi Booking penuh menunggu merge PR Marsha).*
+- [ ] **5.** Jalankan verifikasi gabungan penuh setelah PR Marsha masuk (`gofmt`, `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, integration test pada `campus_space_test`, dan E2E API test).
+- [x] **6.** Siapkan `docs/CampusSpace_Postman_Collection.json` di `dev/arvi` sesuai kontrak API aktual *(akan diverifikasi ulang end-to-end setelah PR Marsha masuk)*.
+- [ ] **7.** Merge PR `dev/marsha` & PR integrasi `dev/arvi` ke `main`, lalu mutakhirkan status dokumentasi (`README.md`, `SRS.md`, `API_SPEC.md`, `ARCHITECTURE.md`) sesuai bukti uji aktual.
 
 ---
 

@@ -32,7 +32,11 @@ func run() error {
 	defer db.Close()
 
 	roomRepo := repository.NewRoomRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	bookingRepo := repository.NewBookingRepository(db)
+
 	roomService := service.NewRoomService(roomRepo)
+	bookingService := service.NewBookingService(bookingRepo, userRepo, roomRepo)
 
 	app := fiber.New(fiber.Config{
 		AppName: cfg.App.Name,
@@ -51,6 +55,7 @@ func run() error {
 	})
 
 	route.RegisterRoomRoutes(app, roomService)
+	route.RegisterBookingRoutes(app, bookingService)
 
 	addr := fmt.Sprintf(":%d", cfg.App.Port)
 	if err := app.Listen(addr); err != nil {
