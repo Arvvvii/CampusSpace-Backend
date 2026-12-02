@@ -144,9 +144,9 @@ Pemetaan status:
 
 ## 9. Struktur Testing dan Pemeriksaan Kualitas
 
-### Struktur Testing Aktual & Target
-- **Integration tests (`tests/integration/repository/`):** Sudah dipindahkan ke `tests/integration/repository/` (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) dengan build tag `//go:build integration`, `package repository_test`, dan pengaman `openSafeTestDB` yang memaksa database uji `campus_space_test` (memverifikasi `SELECT current_database()`).
-- **Unit tests (`app/service/` → target `tests/unit/service/`):** Saat ini masih berada di `app/service/room_service_test.go` dan `app/service/booking_service_test.go` (`package service`, murni Go dengan mock repository, tanpa PostgreSQL). Folder `tests/unit/service/` sudah disiapkan sebagai lokasi target migrasi unit test oleh Robithoh.
+### Struktur Testing Aktual
+- **Integration tests (`tests/integration/repository/`):** Berada di `tests/integration/repository/` (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) dengan build tag `//go:build integration`, `package repository_test`, dan pengaman `openSafeTestDB` yang memaksa database uji `campus_space_test` (memverifikasi `SELECT current_database()`).
+- **Unit tests (`tests/unit/service/`):** Berada di `tests/unit/service/` (`room_service_test.go` dan `booking_service_test.go`, `package service_test`, murni Go dengan mock repository, tanpa PostgreSQL).
 
 ### Perintah Pemeriksaan
 
