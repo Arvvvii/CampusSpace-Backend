@@ -7,15 +7,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
-	"github.com/Arvvvii/CampusSpace-Backend/config"
-	"github.com/Arvvvii/CampusSpace-Backend/database"
 )
 
 type bookingTestContext struct {
@@ -28,22 +25,7 @@ type bookingTestContext struct {
 func setupBookingTestDB(t *testing.T) *bookingTestContext {
 	t.Helper()
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Gagal memuat konfigurasi: %v", err)
-	}
-
-	if testDB := os.Getenv("TEST_DB_NAME"); testDB != "" {
-		cfg.Database.Name = testDB
-	} else {
-		cfg.Database.Name = "campus_space_test"
-	}
-
-	db, err := database.NewPostgresDB(cfg.Database)
-	if err != nil {
-		t.Fatalf("Gagal terhubung ke database PostgreSQL (%s:%d/%s): %v",
-			cfg.Database.Host, cfg.Database.Port, cfg.Database.Name, err)
-	}
+	db := openSafeTestDB(t)
 
 	return &bookingTestContext{
 		db:          db,
@@ -53,7 +35,7 @@ func setupBookingTestDB(t *testing.T) *bookingTestContext {
 	}
 }
 
-func createTestUserHelper(t *testing.T, tc *bookingTestContext, role string) *model.User {
+func createTestUserWithActiveHelper(t *testing.T, tc *bookingTestContext, role string, isActive bool) *model.User {
 	t.Helper()
 	ctx := context.Background()
 
@@ -62,6 +44,7 @@ func createTestUserHelper(t *testing.T, tc *bookingTestContext, role string) *mo
 		Email:        fmt.Sprintf("user_%s_%d@test.campus.ac.id", role, time.Now().UnixNano()),
 		PasswordHash: "hashpassword",
 		Role:         role,
+		IsActive:     isActive,
 	}
 
 	err := tc.userRepo.Create(ctx, user)
@@ -76,6 +59,11 @@ func createTestUserHelper(t *testing.T, tc *bookingTestContext, role string) *mo
 	})
 
 	return user
+}
+
+func createTestUserHelper(t *testing.T, tc *bookingTestContext, role string) *model.User {
+	t.Helper()
+	return createTestUserWithActiveHelper(t, tc, role, true)
 }
 
 func createTestRoomHelper(t *testing.T, tc *bookingTestContext, isActive bool) *model.Room {
@@ -104,7 +92,21 @@ func createTestRoomHelper(t *testing.T, tc *bookingTestContext, isActive bool) *
 	return room
 }
 
-// 1. Uji CreateWithLock berhasil dan menghasilkan initial booking log
+func newInitialLog(actorID int64) *model.BookingLog {
+	return &model.BookingLog{
+		ActorID:  actorID,
+		ToStatus: "pending",
+	}
+}
+
+func newStatusLog(actorID int64, note *string) *model.BookingLog {
+	return &model.BookingLog{
+		ActorID: actorID,
+		Note:    note,
+	}
+}
+
+// 1. Uji CreateWithLock berhasil dan menghasilkan initial booking log serta CreatedAt/UpdatedAt
 func TestBookingRepository_CreateWithLock(t *testing.T) {
 	tc := setupBookingTestDB(t)
 	ctx := context.Background()
@@ -124,10 +126,7 @@ func TestBookingRepository_CreateWithLock(t *testing.T) {
 		Status:    "pending",
 	}
 
-	initialLog := &model.BookingLog{
-		ActorID: user.ID,
-		Note:    nil,
-	}
+	initialLog := newInitialLog(user.ID)
 
 	err := tc.bookingRepo.CreateWithLock(ctx, booking, initialLog)
 	if err != nil {
@@ -144,6 +143,12 @@ func TestBookingRepository_CreateWithLock(t *testing.T) {
 	if booking.ID <= 0 {
 		t.Errorf("ID booking harus > 0, didapat: %d", booking.ID)
 	}
+	if booking.CreatedAt.IsZero() {
+		t.Error("CreatedAt tidak boleh zero time")
+	}
+	if booking.UpdatedAt.IsZero() {
+		t.Error("UpdatedAt tidak boleh zero time")
+	}
 	if initialLog.ID <= 0 {
 		t.Errorf("ID initial log harus > 0, didapat: %d", initialLog.ID)
 	}
@@ -158,7 +163,7 @@ func TestBookingRepository_CreateWithLock(t *testing.T) {
 	}
 }
 
-// 2. Uji GetByID berhasil dan penanganan Not Found
+// 2. Uji GetByID berhasil (termasuk UpdatedAt) dan penanganan Not Found
 func TestBookingRepository_GetByID(t *testing.T) {
 	tc := setupBookingTestDB(t)
 	ctx := context.Background()
@@ -178,7 +183,7 @@ func TestBookingRepository_GetByID(t *testing.T) {
 		Status:    "pending",
 	}
 
-	err := tc.bookingRepo.CreateWithLock(ctx, booking, nil)
+	err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(user.ID))
 	if err != nil {
 		t.Fatalf("CreateWithLock gagal: %v", err)
 	}
@@ -200,6 +205,9 @@ func TestBookingRepository_GetByID(t *testing.T) {
 	}
 	if found.Purpose != booking.Purpose {
 		t.Errorf("Purpose tidak cocok: ekspektasi %q, didapat %q", booking.Purpose, found.Purpose)
+	}
+	if found.UpdatedAt.IsZero() {
+		t.Error("UpdatedAt hasil GetByID tidak boleh zero time")
 	}
 
 	// Uji NotFound
@@ -244,10 +252,10 @@ func TestBookingRepository_ListQueries(t *testing.T) {
 		Status:    "pending",
 	}
 
-	if err := tc.bookingRepo.CreateWithLock(ctx, b1, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, b1, newInitialLog(user1.ID)); err != nil {
 		t.Fatalf("Create b1 gagal: %v", err)
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, b2, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, b2, newInitialLog(user2.ID)); err != nil {
 		t.Fatalf("Create b2 gagal: %v", err)
 	}
 
@@ -313,7 +321,7 @@ func TestBookingRepository_CheckAvailability(t *testing.T) {
 		EndTime:   end,
 		Status:    "pending",
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, booking, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(user.ID)); err != nil {
 		t.Fatalf("Create booking gagal: %v", err)
 	}
 
@@ -349,6 +357,7 @@ func TestBookingRepository_AdjacentSlotsAllowed(t *testing.T) {
 	ctx := context.Background()
 
 	user := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
 	room := createTestRoomHelper(t, tc, true)
 
 	t1 := time.Now().Add(120 * time.Hour).Truncate(time.Second)
@@ -361,10 +370,13 @@ func TestBookingRepository_AdjacentSlotsAllowed(t *testing.T) {
 		Purpose:   "Slot Pertama",
 		StartTime: t1,
 		EndTime:   t2,
-		Status:    "approved",
+		Status:    "pending",
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, b1, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, b1, newInitialLog(user.ID)); err != nil {
 		t.Fatalf("Booking slot pertama gagal: %v", err)
+	}
+	if err := tc.bookingRepo.UpdateStatus(ctx, b1.ID, "approved", newStatusLog(approver.ID, nil)); err != nil {
+		t.Fatalf("Approve slot pertama gagal: %v", err)
 	}
 
 	b2 := &model.Booking{
@@ -376,7 +388,7 @@ func TestBookingRepository_AdjacentSlotsAllowed(t *testing.T) {
 		Status:    "pending",
 	}
 
-	err := tc.bookingRepo.CreateWithLock(ctx, b2, nil)
+	err := tc.bookingRepo.CreateWithLock(ctx, b2, newInitialLog(user.ID))
 	if err != nil {
 		t.Fatalf("Slot bersinggungan seharusnya diizinkan, tetapi ditolak: %v", err)
 	}
@@ -406,7 +418,7 @@ func TestBookingRepository_OverlapConflict(t *testing.T) {
 		EndTime:   t2,
 		Status:    "pending",
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, b1, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, b1, newInitialLog(user.ID)); err != nil {
 		t.Fatalf("Create b1 gagal: %v", err)
 	}
 
@@ -427,7 +439,7 @@ func TestBookingRepository_OverlapConflict(t *testing.T) {
 		Status:    "pending",
 	}
 
-	err := tc.bookingRepo.CreateWithLock(ctx, bOverlap, nil)
+	err := tc.bookingRepo.CreateWithLock(ctx, bOverlap, newInitialLog(user.ID))
 	if !errors.Is(err, repository.ErrBookingConflict) {
 		t.Fatalf("Ekspektasi ErrBookingConflict, didapat: %v", err)
 	}
@@ -453,7 +465,7 @@ func TestBookingRepository_InactiveRoomRejected(t *testing.T) {
 		Status:    "pending",
 	}
 
-	err := tc.bookingRepo.CreateWithLock(ctx, booking, nil)
+	err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(user.ID))
 	if !errors.Is(err, repository.ErrRoomNotActive) {
 		t.Fatalf("Ekspektasi ErrRoomNotActive, didapat: %v", err)
 	}
@@ -483,7 +495,7 @@ func TestBookingRepository_UpdateStatus_PendingTransitions(t *testing.T) {
 				EndTime:   end,
 				Status:    "pending",
 			}
-			if err := tc.bookingRepo.CreateWithLock(ctx, booking, nil); err != nil {
+			if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
 				t.Fatalf("Create booking gagal: %v", err)
 			}
 
@@ -493,10 +505,11 @@ func TestBookingRepository_UpdateStatus_PendingTransitions(t *testing.T) {
 			})
 
 			note := "Catatan untuk " + targetStatus
-			logEntry := &model.BookingLog{
-				ActorID: approver.ID,
-				Note:    &note,
+			actorID := approver.ID
+			if targetStatus == "cancelled" {
+				actorID = student.ID
 			}
+			logEntry := newStatusLog(actorID, &note)
 
 			err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, targetStatus, logEntry)
 			if err != nil {
@@ -535,7 +548,7 @@ func TestBookingRepository_UpdateStatus_ApprovedToCancelled(t *testing.T) {
 		EndTime:   end,
 		Status:    "pending",
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, booking, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
 		t.Fatalf("Create booking gagal: %v", err)
 	}
 
@@ -546,22 +559,13 @@ func TestBookingRepository_UpdateStatus_ApprovedToCancelled(t *testing.T) {
 
 	// Ubah pending -> approved
 	approveNote := "Disetujui oleh approver"
-	approveLog := &model.BookingLog{
-		ActorID: approver.ID,
-		Note:    &approveNote,
-	}
-	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", approveLog); err != nil {
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", newStatusLog(approver.ID, &approveNote)); err != nil {
 		t.Fatalf("Approve booking gagal: %v", err)
 	}
 
 	// Ubah approved -> cancelled
 	cancelNote := "Dibatalkan oleh mahasiswa"
-	cancelLog := &model.BookingLog{
-		ActorID: student.ID,
-		Note:    &cancelNote,
-	}
-
-	err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", cancelLog)
+	err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", newStatusLog(student.ID, &cancelNote))
 	if err != nil {
 		t.Fatalf("approved to cancelled seharusnya diizinkan, tetapi gagal: %v", err)
 	}
@@ -578,6 +582,7 @@ func TestBookingRepository_UpdateStatus_InvalidTransitions(t *testing.T) {
 	ctx := context.Background()
 
 	student := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
 	room := createTestRoomHelper(t, tc, true)
 
 	start := time.Now().Add(240 * time.Hour).Truncate(time.Second)
@@ -591,7 +596,7 @@ func TestBookingRepository_UpdateStatus_InvalidTransitions(t *testing.T) {
 		EndTime:   end,
 		Status:    "pending",
 	}
-	if err := tc.bookingRepo.CreateWithLock(ctx, booking, nil); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
 		t.Fatalf("Create booking gagal: %v", err)
 	}
 
@@ -601,36 +606,36 @@ func TestBookingRepository_UpdateStatus_InvalidTransitions(t *testing.T) {
 	})
 
 	// 10a. pending -> pending (status sama ditolak)
-	err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "pending", nil)
+	err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "pending", newStatusLog(student.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition untuk pending->pending, didapat: %v", err)
 	}
 
 	// 10b. pending -> target status tidak valid (misal: "completed")
-	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "completed", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "completed", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition untuk pending->completed, didapat: %v", err)
 	}
 
 	// Ubah ke approved
-	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", nil); err != nil {
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", newStatusLog(approver.ID, nil)); err != nil {
 		t.Fatalf("Approve gagal: %v", err)
 	}
 
 	// 10c. approved -> approved (status sama ditolak)
-	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition untuk approved->approved, didapat: %v", err)
 	}
 
 	// 10d. approved -> rejected (dilarang)
-	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "rejected", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "rejected", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition untuk approved->rejected, didapat: %v", err)
 	}
 
 	// 10e. approved -> pending (dilarang)
-	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "pending", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "pending", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition untuk approved->pending, didapat: %v", err)
 	}
@@ -642,6 +647,7 @@ func TestBookingRepository_TerminalStatesImmutable(t *testing.T) {
 	ctx := context.Background()
 
 	student := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
 	room := createTestRoomHelper(t, tc, true)
 
 	// Kasus Rejected
@@ -656,8 +662,12 @@ func TestBookingRepository_TerminalStatesImmutable(t *testing.T) {
 		EndTime:   end1,
 		Status:    "pending",
 	}
-	_ = tc.bookingRepo.CreateWithLock(ctx, bRejected, nil)
-	_ = tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "rejected", nil)
+	if err := tc.bookingRepo.CreateWithLock(ctx, bRejected, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Create bRejected gagal: %v", err)
+	}
+	if err := tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "rejected", newStatusLog(approver.ID, nil)); err != nil {
+		t.Fatalf("Reject gagal: %v", err)
+	}
 
 	t.Cleanup(func() {
 		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id = $1", bRejected.ID)
@@ -665,13 +675,13 @@ func TestBookingRepository_TerminalStatesImmutable(t *testing.T) {
 	})
 
 	// Coba ubah rejected -> approved
-	err := tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "approved", nil)
+	err := tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "approved", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition saat rejected->approved, didapat: %v", err)
 	}
 
 	// Coba ubah rejected -> pending
-	err = tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "pending", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, bRejected.ID, "pending", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition saat rejected->pending, didapat: %v", err)
 	}
@@ -688,8 +698,12 @@ func TestBookingRepository_TerminalStatesImmutable(t *testing.T) {
 		EndTime:   end2,
 		Status:    "pending",
 	}
-	_ = tc.bookingRepo.CreateWithLock(ctx, bCancelled, nil)
-	_ = tc.bookingRepo.UpdateStatus(ctx, bCancelled.ID, "cancelled", nil)
+	if err := tc.bookingRepo.CreateWithLock(ctx, bCancelled, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Create bCancelled gagal: %v", err)
+	}
+	if err := tc.bookingRepo.UpdateStatus(ctx, bCancelled.ID, "cancelled", newStatusLog(student.ID, nil)); err != nil {
+		t.Fatalf("Cancel gagal: %v", err)
+	}
 
 	t.Cleanup(func() {
 		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id = $1", bCancelled.ID)
@@ -697,13 +711,13 @@ func TestBookingRepository_TerminalStatesImmutable(t *testing.T) {
 	})
 
 	// Coba ubah cancelled -> approved
-	err = tc.bookingRepo.UpdateStatus(ctx, bCancelled.ID, "approved", nil)
+	err = tc.bookingRepo.UpdateStatus(ctx, bCancelled.ID, "approved", newStatusLog(approver.ID, nil))
 	if !errors.Is(err, repository.ErrInvalidStatusTransition) {
 		t.Errorf("Ekspektasi ErrInvalidStatusTransition saat cancelled->approved, didapat: %v", err)
 	}
 }
 
-// 12. Uji GetLogsByBookingID — riwayat audit kronologis
+// 12. Uji GetLogsByBookingID — riwayat audit kronologis dan NotFound untuk booking tidak terdaftar
 func TestBookingRepository_GetLogsByBookingID(t *testing.T) {
 	tc := setupBookingTestDB(t)
 	ctx := context.Background()
@@ -724,11 +738,7 @@ func TestBookingRepository_GetLogsByBookingID(t *testing.T) {
 		Status:    "pending",
 	}
 
-	initLog := &model.BookingLog{
-		ActorID: student.ID,
-	}
-
-	if err := tc.bookingRepo.CreateWithLock(ctx, booking, initLog); err != nil {
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
 		t.Fatalf("Create booking gagal: %v", err)
 	}
 
@@ -739,17 +749,15 @@ func TestBookingRepository_GetLogsByBookingID(t *testing.T) {
 
 	// Transisi 1: pending -> approved
 	noteApprove := "Disetujui untuk kegiatan akademik"
-	_ = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", &model.BookingLog{
-		ActorID: approver.ID,
-		Note:    &noteApprove,
-	})
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", newStatusLog(approver.ID, &noteApprove)); err != nil {
+		t.Fatalf("Approve gagal: %v", err)
+	}
 
 	// Transisi 2: approved -> cancelled
 	noteCancel := "Dibatalkan mendadak"
-	_ = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", &model.BookingLog{
-		ActorID: student.ID,
-		Note:    &noteCancel,
-	})
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", newStatusLog(student.ID, &noteCancel)); err != nil {
+		t.Fatalf("Cancel gagal: %v", err)
+	}
 
 	logs, err := tc.bookingRepo.GetLogsByBookingID(ctx, booking.ID)
 	if err != nil {
@@ -773,6 +781,15 @@ func TestBookingRepository_GetLogsByBookingID(t *testing.T) {
 	// Verifikasi urutan log 3: approved -> cancelled
 	if logs[2].ToStatus != "cancelled" || logs[2].FromStatus == nil || *logs[2].FromStatus != "approved" {
 		t.Errorf("Log 2 tidak valid: from=%v, to=%s", logs[2].FromStatus, logs[2].ToStatus)
+	}
+
+	// Verifikasi NotFound untuk booking ID yang tidak ada
+	nonExistentLogs, err := tc.bookingRepo.GetLogsByBookingID(ctx, 999999999)
+	if !errors.Is(err, repository.ErrBookingNotFound) {
+		t.Fatalf("Ekspektasi ErrBookingNotFound, didapat: %v", err)
+	}
+	if nonExistentLogs != nil {
+		t.Errorf("Ekspektasi nil saat booking tidak ditemukan, didapat: %+v", nonExistentLogs)
 	}
 }
 
@@ -807,7 +824,7 @@ func TestBookingRepository_Concurrency_DoubleBookingPrevention(t *testing.T) {
 			Status:    "pending",
 		}
 
-		err := tc.bookingRepo.CreateWithLock(ctx, b, nil)
+		err := tc.bookingRepo.CreateWithLock(ctx, b, newInitialLog(user.ID))
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -859,7 +876,9 @@ func TestBookingRepository_UpdateStatus_ExpectedFromStatus(t *testing.T) {
 		EndTime:   end,
 		Status:    "pending",
 	}
-	_ = tc.bookingRepo.CreateWithLock(ctx, booking, nil)
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Create booking gagal: %v", err)
+	}
 
 	t.Cleanup(func() {
 		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id = $1", booking.ID)
@@ -867,7 +886,9 @@ func TestBookingRepository_UpdateStatus_ExpectedFromStatus(t *testing.T) {
 	})
 
 	// Transaksi lain mendahului membatalkan booking (status menjadi 'cancelled')
-	_ = tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", nil)
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "cancelled", newStatusLog(student.ID, nil)); err != nil {
+		t.Fatalf("Cancel pendahulu gagal: %v", err)
+	}
 
 	// Approver mencoba approve dengan menyertakan ekspektasi FromStatus = 'pending'
 	expectedFrom := "pending"
@@ -882,7 +903,7 @@ func TestBookingRepository_UpdateStatus_ExpectedFromStatus(t *testing.T) {
 	}
 }
 
-// 15. Uji Rollback Atomik Transaksi
+// 15. Uji Rollback Atomik Transaksi (CreateWithLock & UpdateStatus)
 func TestBookingRepository_AtomicRollback(t *testing.T) {
 	tc := setupBookingTestDB(t)
 	ctx := context.Background()
@@ -893,7 +914,7 @@ func TestBookingRepository_AtomicRollback(t *testing.T) {
 	start := time.Now().Add(340 * time.Hour).Truncate(time.Second)
 	end := start.Add(2 * time.Hour)
 
-	// Skenario: Initial log memiliki foreign key actor_id yang TIDAK ADA (99999999)
+	// Skenario A: CreateWithLock rollback saat insert initial log gagal (FK actor_id tidak ada)
 	booking := &model.Booking{
 		UserID:    user.ID,
 		RoomID:    room.ID,
@@ -904,7 +925,8 @@ func TestBookingRepository_AtomicRollback(t *testing.T) {
 	}
 
 	invalidLog := &model.BookingLog{
-		ActorID: 99999999, // User actor tidak terdaftar -> FK violation di DB
+		ActorID:  99999999, // User actor tidak terdaftar -> FK violation 23503 di DB
+		ToStatus: "pending",
 	}
 
 	err := tc.bookingRepo.CreateWithLock(ctx, booking, invalidLog)
@@ -919,5 +941,359 @@ func TestBookingRepository_AtomicRollback(t *testing.T) {
 
 	if count != 0 {
 		t.Errorf("Ekspektasi row booking di-rollback (count = 0), didapat: %d", count)
+	}
+
+	// Skenario B: UpdateStatus rollback saat insert log audit gagal (FK actor_id tidak ada)
+	validBooking := &model.Booking{
+		UserID:    user.ID,
+		RoomID:    room.ID,
+		Purpose:   "Uji Rollback UpdateStatus",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, validBooking, newInitialLog(user.ID)); err != nil {
+		t.Fatalf("Create validBooking gagal: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id = $1", validBooking.ID)
+		_, _ = tc.db.Exec("DELETE FROM bookings WHERE id = $1", validBooking.ID)
+	})
+
+	err = tc.bookingRepo.UpdateStatus(ctx, validBooking.ID, "approved", newStatusLog(99999999, nil))
+	if err == nil {
+		t.Fatal("Ekspektasi error FK violation pada UpdateStatus, tetapi sukses")
+	}
+
+	afterRollback, err := tc.bookingRepo.GetByID(ctx, validBooking.ID)
+	if err != nil {
+		t.Fatalf("GetByID gagal: %v", err)
+	}
+	if afterRollback.Status != "pending" {
+		t.Errorf("Status harus tetap 'pending' setelah rollback, didapat: %q", afterRollback.Status)
+	}
+}
+
+// 16. Uji User Nonaktif Ditolak di Repository — ErrUserNotActive
+func TestBookingRepository_InactiveUser(t *testing.T) {
+	tc := setupBookingTestDB(t)
+	ctx := context.Background()
+
+	inactiveStudent := createTestUserWithActiveHelper(t, tc, "student", false)
+	room := createTestRoomHelper(t, tc, true)
+
+	start := time.Now().Add(360 * time.Hour).Truncate(time.Second)
+	end := start.Add(2 * time.Hour)
+
+	booking := &model.Booking{
+		UserID:    inactiveStudent.ID,
+		RoomID:    room.ID,
+		Purpose:   "Booking oleh user nonaktif",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "pending",
+	}
+
+	err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(inactiveStudent.ID))
+	if !errors.Is(err, repository.ErrUserNotActive) {
+		t.Fatalf("Ekspektasi ErrUserNotActive, didapat: %v", err)
+	}
+}
+
+// 17. Uji Guard CreateWithLock dan UpdateStatus — nil log, status awal ilegal, role non-student, dan data invalid
+func TestBookingRepository_CreateWithLock_Guards(t *testing.T) {
+	tc := setupBookingTestDB(t)
+	ctx := context.Background()
+
+	student := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
+	admin := createTestUserHelper(t, tc, "admin")
+	room := createTestRoomHelper(t, tc, true)
+
+	start := time.Now().Add(380 * time.Hour).Truncate(time.Second)
+	end := start.Add(2 * time.Hour)
+
+	// 17a. nil initialLog -> ErrBookingLogRequired
+	err := tc.bookingRepo.CreateWithLock(ctx, &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Tanpa log",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "pending",
+	}, nil)
+	if !errors.Is(err, repository.ErrBookingLogRequired) {
+		t.Errorf("Ekspektasi ErrBookingLogRequired, didapat: %v", err)
+	}
+
+	// 17b. status awal bukan pending -> ErrInvalidInitialStatus
+	err = tc.bookingRepo.CreateWithLock(ctx, &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Status awal approved",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "approved",
+	}, newInitialLog(student.ID))
+	if !errors.Is(err, repository.ErrInvalidInitialStatus) {
+		t.Errorf("Ekspektasi ErrInvalidInitialStatus, didapat: %v", err)
+	}
+
+	// 17c. user tidak ditemukan -> ErrUserNotFound
+	err = tc.bookingRepo.CreateWithLock(ctx, &model.Booking{
+		UserID:    99999999,
+		RoomID:    room.ID,
+		Purpose:   "User tidak ada",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "pending",
+	}, newInitialLog(99999999))
+	if !errors.Is(err, repository.ErrUserNotFound) {
+		t.Errorf("Ekspektasi ErrUserNotFound, didapat: %v", err)
+	}
+
+	// 17d. role bukan student (approver & admin) -> ErrInvalidUserRole
+	for _, nonStudent := range []*model.User{approver, admin} {
+		err = tc.bookingRepo.CreateWithLock(ctx, &model.Booking{
+			UserID:    nonStudent.ID,
+			RoomID:    room.ID,
+			Purpose:   "Role tidak berhak",
+			StartTime: start,
+			EndTime:   end,
+			Status:    "pending",
+		}, newInitialLog(nonStudent.ID))
+		if !errors.Is(err, repository.ErrInvalidUserRole) {
+			t.Errorf("Role %q harus menghasilkan ErrInvalidUserRole, didapat: %v", nonStudent.Role, err)
+		}
+	}
+
+	// 17e. data invalid (purpose kosong / zero timestamp) -> ErrInvalidBookingData
+	err = tc.bookingRepo.CreateWithLock(ctx, &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "   ",
+		StartTime: start,
+		EndTime:   end,
+	}, newInitialLog(student.ID))
+	if !errors.Is(err, repository.ErrInvalidBookingData) {
+		t.Errorf("Purpose kosong harus menghasilkan ErrInvalidBookingData, didapat: %v", err)
+	}
+
+	// 17f. UpdateStatus tanpa log -> ErrBookingLogRequired
+	err = tc.bookingRepo.UpdateStatus(ctx, 1, "approved", nil)
+	if !errors.Is(err, repository.ErrBookingLogRequired) {
+		t.Errorf("UpdateStatus dengan log nil harus menghasilkan ErrBookingLogRequired, didapat: %v", err)
+	}
+}
+
+// 18. Uji Aturan Overlap Berdasarkan Status — pending & approved menahan slot, rejected & cancelled membebaskan slot
+func TestBookingRepository_OverlapRulesByStatus(t *testing.T) {
+	tc := setupBookingTestDB(t)
+	ctx := context.Background()
+
+	student := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
+	room := createTestRoomHelper(t, tc, true)
+
+	// Kasus 1: rejected membebaskan slot
+	s1 := time.Now().Add(400 * time.Hour).Truncate(time.Second)
+	e1 := s1.Add(2 * time.Hour)
+
+	b1 := &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Booking Akan Ditolak",
+		StartTime: s1,
+		EndTime:   e1,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, b1, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Create b1 gagal: %v", err)
+	}
+	if err := tc.bookingRepo.UpdateStatus(ctx, b1.ID, "rejected", newStatusLog(approver.ID, nil)); err != nil {
+		t.Fatalf("Reject b1 gagal: %v", err)
+	}
+
+	b1Reuse := &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Booking Ulang Setelah Rejected",
+		StartTime: s1,
+		EndTime:   e1,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, b1Reuse, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Slot setelah rejected seharusnya tersedia, tetapi gagal: %v", err)
+	}
+
+	// Kasus 2: approved menahan slot, lalu cancelled membebaskan slot
+	if err := tc.bookingRepo.UpdateStatus(ctx, b1Reuse.ID, "approved", newStatusLog(approver.ID, nil)); err != nil {
+		t.Fatalf("Approve b1Reuse gagal: %v", err)
+	}
+
+	bConflict := &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Konflik Dengan Approved",
+		StartTime: s1,
+		EndTime:   e1,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, bConflict, newInitialLog(student.ID)); !errors.Is(err, repository.ErrBookingConflict) {
+		t.Fatalf("Ekspektasi ErrBookingConflict terhadap booking approved, didapat: %v", err)
+	}
+
+	if err := tc.bookingRepo.UpdateStatus(ctx, b1Reuse.ID, "cancelled", newStatusLog(student.ID, nil)); err != nil {
+		t.Fatalf("Cancel b1Reuse gagal: %v", err)
+	}
+
+	bAfterCancel := &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Booking Ulang Setelah Cancelled",
+		StartTime: s1,
+		EndTime:   e1,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, bAfterCancel, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Slot setelah cancelled seharusnya tersedia, tetapi gagal: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id IN ($1, $2, $3)", b1.ID, b1Reuse.ID, bAfterCancel.ID)
+		_, _ = tc.db.Exec("DELETE FROM bookings WHERE id IN ($1, $2, $3)", b1.ID, b1Reuse.ID, bAfterCancel.ID)
+	})
+}
+
+// 19. Uji UpdatedAt Benar-Benar Berubah Saat Status Diperbarui
+func TestBookingRepository_UpdateStatus_UpdatedAtChanged(t *testing.T) {
+	tc := setupBookingTestDB(t)
+	ctx := context.Background()
+
+	student := createTestUserHelper(t, tc, "student")
+	approver := createTestUserHelper(t, tc, "approver")
+	room := createTestRoomHelper(t, tc, true)
+
+	start := time.Now().Add(420 * time.Hour).Truncate(time.Second)
+	end := start.Add(2 * time.Hour)
+
+	booking := &model.Booking{
+		UserID:    student.ID,
+		RoomID:    room.ID,
+		Purpose:   "Uji UpdatedAt",
+		StartTime: start,
+		EndTime:   end,
+		Status:    "pending",
+	}
+	if err := tc.bookingRepo.CreateWithLock(ctx, booking, newInitialLog(student.ID)); err != nil {
+		t.Fatalf("Create booking gagal: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = tc.db.Exec("DELETE FROM booking_logs WHERE booking_id = $1", booking.ID)
+		_, _ = tc.db.Exec("DELETE FROM bookings WHERE id = $1", booking.ID)
+	})
+
+	initialUpdatedAt := booking.UpdatedAt
+	time.Sleep(15 * time.Millisecond)
+
+	note := "Approved untuk menguji updated_at"
+	if err := tc.bookingRepo.UpdateStatus(ctx, booking.ID, "approved", newStatusLog(approver.ID, &note)); err != nil {
+		t.Fatalf("UpdateStatus gagal: %v", err)
+	}
+
+	updated, err := tc.bookingRepo.GetByID(ctx, booking.ID)
+	if err != nil {
+		t.Fatalf("GetByID gagal: %v", err)
+	}
+
+	if !updated.UpdatedAt.After(initialUpdatedAt) {
+		t.Errorf("UpdatedAt harus bertambah setelah UpdateStatus: initial=%v, updated=%v",
+			initialUpdatedAt, updated.UpdatedAt)
+	}
+}
+
+// 20. Uji IsApproverAssigned — penugasan approver di tabel approver_rooms dan unique constraint
+func TestBookingRepository_IsApproverAssigned(t *testing.T) {
+	tc := setupBookingTestDB(t)
+	ctx := context.Background()
+
+	approver1 := createTestUserHelper(t, tc, "approver")
+	approver2 := createTestUserHelper(t, tc, "approver")
+	room1 := createTestRoomHelper(t, tc, true)
+	room2 := createTestRoomHelper(t, tc, true)
+
+	assigned, err := tc.bookingRepo.IsApproverAssigned(ctx, approver1.ID, room1.ID)
+	if err != nil {
+		t.Fatalf("IsApproverAssigned gagal: %v", err)
+	}
+	if assigned {
+		t.Error("Ekspektasi false sebelum approver ditugaskan ke ruangan")
+	}
+
+	var assignmentID int64
+	err = tc.db.QueryRowContext(
+		ctx,
+		`INSERT INTO approver_rooms (approver_id, room_id) VALUES ($1, $2) RETURNING id`,
+		approver1.ID,
+		room1.ID,
+	).Scan(&assignmentID)
+	if err != nil {
+		t.Fatalf("Insert approver_rooms gagal: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if assignmentID > 0 {
+			_, _ = tc.db.Exec("DELETE FROM approver_rooms WHERE id = $1", assignmentID)
+		}
+	})
+
+	assigned, err = tc.bookingRepo.IsApproverAssigned(ctx, approver1.ID, room1.ID)
+	if err != nil {
+		t.Fatalf("IsApproverAssigned setelah penugasan gagal: %v", err)
+	}
+	if !assigned {
+		t.Error("Ekspektasi true setelah approver ditugaskan ke room1")
+	}
+
+	assignedOtherRoom, err := tc.bookingRepo.IsApproverAssigned(ctx, approver1.ID, room2.ID)
+	if err != nil {
+		t.Fatalf("IsApproverAssigned untuk room2 gagal: %v", err)
+	}
+	if assignedOtherRoom {
+		t.Error("Ekspektasi false untuk room2 yang tidak ditugaskan")
+	}
+
+	assignedOtherApprover, err := tc.bookingRepo.IsApproverAssigned(ctx, approver2.ID, room1.ID)
+	if err != nil {
+		t.Fatalf("IsApproverAssigned untuk approver2 gagal: %v", err)
+	}
+	if assignedOtherApprover {
+		t.Error("Ekspektasi false untuk approver2 yang tidak ditugaskan")
+	}
+
+	// Verifikasi UNIQUE (approver_id, room_id) menolak duplikasi
+	_, dupErr := tc.db.ExecContext(
+		ctx,
+		`INSERT INTO approver_rooms (approver_id, room_id) VALUES ($1, $2)`,
+		approver1.ID,
+		room1.ID,
+	)
+	if dupErr == nil {
+		t.Error("Ekspektasi error unique constraint saat memasukkan pasangan (approver_id, room_id) duplikat")
+	}
+}
+
+// 21. Uji Pengamanan Nama Database Test — hanya campus_space_test yang diizinkan
+func TestIntegrationDB_SafeNameGuard(t *testing.T) {
+	if dbName, allowed := resolveSafeTestDBName(""); !allowed || dbName != "campus_space_test" {
+		t.Errorf("Env kosong harus fallback ke campus_space_test, got (%q, %v)", dbName, allowed)
+	}
+	if dbName, allowed := resolveSafeTestDBName("campus_space_test"); !allowed || dbName != "campus_space_test" {
+		t.Errorf("campus_space_test harus diizinkan, got (%q, %v)", dbName, allowed)
+	}
+	for _, unsafeName := range []string{"campus_space", "campus_space_dev_test", "my_test_db", "postgres"} {
+		if _, allowed := resolveSafeTestDBName(unsafeName); allowed {
+			t.Errorf("Nama database %q seharusnya DITOLAK oleh pengaman test DB", unsafeName)
+		}
 	}
 }
