@@ -68,11 +68,11 @@ main.go         Dependency wiring dan entry point
 
 Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`; struktur mengikuti Modul 4.
 
-**Struktur route & middleware yang dituju:**
-- `route/route.go` *(target integrasi arsitektur — belum dibuat di kode)*: satu pintu registrasi seluruh endpoint dan pemasangan middleware.
-- `route/room.go` *(sudah ada)*: endpoint khusus Rooms.
-- `route/booking.go` *(sudah ada)*: endpoint khusus Bookings.
-- `middleware/` *(masih placeholder `.gitkeep`)*: membedakan **middleware dasar aplikasi** yang dibutuhkan arsitektur (misal request logging/recovery/konteks dasar saat `route/route.go` dibuat, tanpa dependency eksternal baru) dengan **authentication & authorization berbasis JWT/session** yang tetap berstatus **Future Scope** (belum diimplementasikan).
+**Struktur route & middleware:**
+- `route/route.go` *(diimplementasikan di `dev/arvi`)*: satu pintu registrasi seluruh endpoint (`RegisterRoutes`) dan pemasangan middleware dasar.
+- `route/room.go` *(sudah ada)*: endpoint khusus Rooms (`RegisterRoomRoutes`).
+- `route/booking.go` *(sudah ada)*: endpoint khusus Bookings (`RegisterBookingRoutes`).
+- `middleware/middleware.go` *(diimplementasikan di `dev/arvi`)*: memasang **middleware dasar aplikasi (non-JWT)** yaitu `Recover`, `RequestID`, dan `Logger` (tanpa mencatat body/header sensitif dan tanpa dependency eksternal baru). **Authentication & authorization berbasis JWT/session** tetap berstatus **Future Scope** (belum diimplementasikan).
 
 **Status implementasi package pada `main` saat ini (`56a099e`):**
 
