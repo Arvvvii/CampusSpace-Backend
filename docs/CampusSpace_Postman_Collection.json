@@ -1,0 +1,425 @@
+{
+  "info": {
+    "name": "CampusSpace Backend API",
+    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), dan Modul Bookings sesuai docs/API_SPEC.md. Catatan: endpoint mutasi Booking (POST /bookings/ & PATCH /bookings/:id/status) memerlukan PR database & repository Marsha (migrations/002-004, users.is_active, bookings.updated_at, approver_rooms) agar berjalan penuh end-to-end. Fitur Idempotency-Key dan Auth/JWT belum diimplementasikan.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "item": [
+        {
+          "name": "Health Check (GET /)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/",
+              "host": ["{{baseUrl}}"],
+              "path": [""]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Rooms (CRUD & Soft Delete)",
+      "item": [
+        {
+          "name": "Get All Rooms (GET /rooms/)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rooms/",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", ""]
+            }
+          }
+        },
+        {
+          "name": "Get Room by ID (GET /rooms/1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rooms/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", "1"]
+            }
+          }
+        },
+        {
+          "name": "Create Room (POST /rooms/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"LAB-KOM-01\",\n  \"name\": \"Laboratorium Pemrograman 1\",\n  \"building\": \"Gedung Teknik Lt. 2\",\n  \"capacity\": 40\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/rooms/",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", ""]
+            }
+          }
+        },
+        {
+          "name": "Update Room (PUT /rooms/1)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"LAB-KOM-01\",\n  \"name\": \"Laboratorium Pemrograman Lanjut\",\n  \"building\": \"Gedung Teknik Lt. 2\",\n  \"capacity\": 45,\n  \"is_active\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/rooms/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", "1"]
+            }
+          }
+        },
+        {
+          "name": "Soft Delete Room (DELETE /rooms/1)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rooms/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", "1"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Bookings (Availability, Create, List, Detail, Logs)",
+      "item": [
+        {
+          "name": "Check Availability (GET /bookings/availability)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/availability?room_id=1&start_time=2026-11-25T09:00:00Z&end_time=2026-11-25T11:00:00Z",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "availability"],
+              "query": [
+                { "key": "room_id", "value": "1" },
+                { "key": "start_time", "value": "2026-11-25T09:00:00Z" },
+                { "key": "end_time", "value": "2026-11-25T11:00:00Z" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Student Create Booking - 201 Pending (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Praktikum Pemrograman Backend\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Overlap Booking - 409 Conflict (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Jadwal Bentrok\",\n  \"start_time\": \"2026-11-25T10:00:00Z\",\n  \"end_time\": \"2026-11-25T12:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Adjacent Slot Booking - 201 Created (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Rapat Himpunan (Slot Bersebelahan)\",\n  \"start_time\": \"2026-11-25T11:00:00Z\",\n  \"end_time\": \"2026-11-25T13:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Get All Bookings (GET /bookings/)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Filter Bookings by User (GET /bookings/?user_id=1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/?user_id=1",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""],
+              "query": [
+                { "key": "user_id", "value": "1" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Filter Bookings by Room (GET /bookings/?room_id=1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/?room_id=1",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""],
+              "query": [
+                { "key": "room_id", "value": "1" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Invalid Filter Query - 400 Bad Request (GET /bookings/?user_id=abc)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/?user_id=abc",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""],
+              "query": [
+                { "key": "user_id", "value": "abc" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Booking Detail (GET /bookings/1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1"]
+            }
+          }
+        },
+        {
+          "name": "Get Booking Logs (GET /bookings/1/logs)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/logs",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "logs"]
+            }
+          }
+        },
+        {
+          "name": "Get Unknown Booking Logs - 404 Not Found (GET /bookings/999999/logs)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/999999/logs",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "999999", "logs"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Booking Status & RBAC Scenarios",
+      "item": [
+        {
+          "name": "Admin Attempt Approve - 403 Forbidden (PATCH /bookings/1/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 3,\n  \"status\": \"approved\",\n  \"note\": \"Admin mencoba approve\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Student Attempt Approve Own - 403 Forbidden (PATCH /bookings/1/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 1,\n  \"status\": \"approved\",\n  \"note\": \"Student mencoba approve sendiri\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Approver Approve Booking - 200 OK (PATCH /bookings/1/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 2,\n  \"status\": \"approved\",\n  \"note\": \"Disetujui oleh pengelola laboratorium\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Student Cancel Own Approved Booking - 200 OK (PATCH /bookings/1/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 1,\n  \"status\": \"cancelled\",\n  \"note\": \"Jadwal kegiatan diganti\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Illegal Transition from Cancelled - 409 Conflict (PATCH /bookings/1/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 2,\n  \"status\": \"approved\",\n  \"note\": \"Mencoba mengaktifkan ulang booking cancelled\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/1/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Approver Reject Booking 2 - 200 OK (PATCH /bookings/2/status)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor_id\": 2,\n  \"status\": \"rejected\",\n  \"note\": \"Ruangan sedang maintenance\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/2/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "2", "status"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+

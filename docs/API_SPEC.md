@@ -7,10 +7,10 @@ API_SPEC.md — Spesifikasi REST API CampusSpace
 - Content-Type request/response: `application/json`
 - Status ruang lingkup endpoint saat ini:
   - **Implemented & Aktif di `main`:** Health check (`GET /`) dan CRUD `rooms` (`/rooms/*`).
-  - **Dalam Proses Integrasi & Perbaikan:** Modul `bookings` (`/bookings/*`). Kode dasar repository/service/route sudah ada di repository, tetapi **belum di-wire di `main.go`**, belum memiliki validasi RBAC/`approver_rooms`/`users.is_active`, dan masih memerlukan perbaikan error mapping (`400`/`403`/`404`/`409`) serta `bookings.updated_at`. Jangan menganggapnya sudah aktif di server utama sampai integrasi dan verifikasi selesai.
+  - **Dalam Proses Integrasi (`dev/arvi` + Menunggu PR Marsha):** Model, `BookingService` (RBAC, zero-time, availability), `route/booking.go`, dan unit test sudah masuk `main` (PR #23), serta wiring `main.go` dan `docs/CampusSpace_Postman_Collection.json` telah disiapkan di `dev/arvi`. Namun operasi mutasi Booking secara *runtime* masih menunggu PR Marsha (`migrations/002`–`004`, `UserRepository.is_active`, `BookingRepository.IsApproverAssigned` & `updated_at`) sebelum integrasi penuh selesai dan diuji end-to-end.
   - **Prioritas Finalisasi Disepakati (Rancangan Target — Belum Dikerjakan Sekarang):** `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, dikerjakan setelah Booking terintegrasi dan teruji).
   - **Future Scope (Di Luar Prioritas Finalisasi):** Registrasi/login, JWT/session, authentication & authorization middleware (`middleware/`), API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
-- **Postman Collection:** Belum tersedia pada branch `main` saat ini dan akan disinkronkan setelah endpoint Booking selesai diintegrasikan ke `main.go` serta diverifikasi.
+- **Postman Collection:** [docs/CampusSpace_Postman_Collection.json](CampusSpace_Postman_Collection.json) telah disiapkan pada `dev/arvi` mengikuti kontrak endpoint aktif (Health, Rooms, Bookings) dan akan diverifikasi ulang end-to-end setelah PR Marsha masuk ke `main`.
 
 Semua endpoint yang diimplementasikan harus menggunakan response envelope yang ditetapkan di `CODING_STANDARDS.md`:
 
