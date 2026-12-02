@@ -86,13 +86,13 @@ Tanggung jawab & aturan repository:
 
 ## 5. Route, Middleware, dan Batas Layer
 
-- Route Fiber berada di `route/` dengan pembagian target:
-  - `route/route.go` *(target satu pintu registrasi — belum dibuat di kode)*: mendaftarkan seluruh endpoint dan memasang middleware.
+- Route Fiber berada di `route/` dengan pembagian:
+  - `route/route.go` (`RegisterRoutes`): satu pintu pendaftaran middleware dasar, health check `GET /`, serta pemanggilan `RegisterRoomRoutes` dan `RegisterBookingRoutes`.
   - `route/room.go`: endpoint khusus Rooms.
   - `route/booking.go`: endpoint khusus Bookings.
   - Jangan menggabungkan seluruh implementasi endpoint ke satu file.
-- Pada kode aktual `56a099e`, `main.go` masih memanggil `route.RegisterRoomRoutes` dan `route.RegisterBookingRoutes` secara langsung. Saat `route/route.go` diimplementasikan (dikoordinasikan Arvi), `main.go` cukup memanggil satu fungsi registrasi route terpusat.
-- Middleware berada di `middleware/` (saat ini masih `.gitkeep`): bedakan middleware dasar aplikasi (logging/recovery/konteks request sesuai kebutuhan arsitektur tanpa dependency baru) dengan middleware autentikasi/otorisasi berbasis JWT/session yang masih *future scope*.
+- `main.go` cukup merakit dependency (`config`, `database`, `repository`, `service`) lalu memanggil `route.RegisterRoutes(app, roomService, bookingService)`.
+- Middleware aplikasi dasar non-JWT (`Recover`, `RequestID`, `Logger`) berada di `middleware/middleware.go`, terpisah dari middleware autentikasi/otorisasi berbasis JWT/session yang masih *future scope*.
 - Jangan memindahkan business rules atau query SQL ke route.
 - Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`. *(Catatan audit: penamaan internal struct `RoomHandler`/`BookingHandler` pada implementasi existing sebaiknya tidak dijadikan pola baru dan dapat dirapikan bila tim sepakat).*
 - Repository dan business rules tidak boleh bergantung pada Fiber context.
