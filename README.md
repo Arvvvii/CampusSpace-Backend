@@ -2,11 +2,13 @@
 
 REST API untuk sistem reservasi ruangan dan laboratorium kampus secara terpusat (fokus layanan backend REST API, tanpa antarmuka klien).
 
-## 1. Deskripsi Sistem
+## 1. Deskripsi Sistem & Alasan Pemilihan Project
 
-CampusSpace merupakan layanan backend yang dirancang untuk membantu civitas akademika melakukan reservasi fasilitas kampus, seperti laboratorium komputer, ruang seminar, aula, dan ruang organisasi mahasiswa.
+CampusSpace merupakan layanan backend REST API yang dirancang untuk membantu civitas akademika melakukan reservasi fasilitas kampus, seperti laboratorium komputer, ruang seminar, aula, dan ruang organisasi mahasiswa.
 
-Sistem ini bertujuan mempermudah pengelolaan inventaris ruangan, memeriksa ketersediaan jadwal, mengatur alur persetujuan reservasi oleh pengelola ruangan, mencegah terjadinya pemesanan ganda (*double booking*), serta mencatat riwayat perubahan status secara kronologis.
+**Alasan pemilihan project:** Peminjaman ruangan dan laboratorium kampus yang dilakukan secara manual atau terpisah antarunit sering menimbulkan benturan jadwal (*double booking*), informasi ketersediaan yang tidak real-time, proses persetujuan yang tidak terpusat, ketiadaan *audit trail*, serta hak akses yang tidak terkontrol. CampusSpace menjawab kebutuhan tersebut dengan backend terpusat berbasis Go, Fiber v2, dan PostgreSQL yang menerapkan transaksi ACID, row-level locking, RBAC bisnis, serta pencatatan `booking_logs`.
+
+**Alur sistem singkat:** Request HTTP masuk melalui layer `middleware` (pemeriksaan request) → `route` (`route/route.go` sebagai pintu tunggal target menuju `route/room.go` dan `route/booking.go`) → `app/service` (validasi business rules & RBAC) → `app/repository` (query parameterized SQL & transaksi) → PostgreSQL.
 
 ## 2. Teknologi
 
@@ -43,28 +45,27 @@ Sistem ini bertujuan mempermudah pengelolaan inventaris ruangan, memeriksa keter
 
 ## 4. Fitur Sistem dan Status Terkini
 
-### Sudah terintegrasi di `main`
+### Sudah terintegrasi di `main` (`56a099e` — PR #23, #24, #26)
 
 - **Health Check (`GET /`):** Pemeriksaan status layanan API dengan response envelope standar.
-- **CRUD Data Ruangan (`/rooms/*`):**
-  - `GET /rooms/` — daftar ruangan.
-  - `GET /rooms/:id` — detail ruangan.
-  - `POST /rooms/` — tambah ruangan.
-  - `PUT /rooms/:id` — perbarui ruangan.
-  - `DELETE /rooms/:id` — *soft delete* dengan mengubah `is_active` menjadi `false`.
-
-### Dalam proses integrasi dan verifikasi (`dev/marsha`, `dev/robithoh`, `dev/arvi`)
-
+- **CRUD Data Ruangan (`/rooms/*`):** `GET /rooms/`, `GET /rooms/:id`, `POST /rooms/`, `PUT /rooms/:id`, `DELETE /rooms/:id` (*soft delete* `is_active = false`).
 - **Modul Users & Bookings (`/bookings/*`):**
   - Pengecekan ketersediaan ruangan (`GET /bookings/availability`).
   - Pengajuan booking baru (`POST /bookings/`) dengan pencegahan *double booking* (`SELECT ... FOR UPDATE`) dan initial log atomik.
-  - Daftar, filter, detail, dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs`).
-  - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC, kepemilikan student, dan penugasan `approver_rooms`.
-  - *(Catatan aktual: PR #23 Robithoh untuk model, `BookingService` RBAC, `route/booking.go`, dan unit test sudah masuk `main`, serta wiring `main.go` dan `docs/CampusSpace_Postman_Collection.json` sudah disiapkan di `dev/arvi`; pengujian end-to-end penuh masih menunggu PR Marsha untuk `migrations/002`–`004`, `UserRepository.is_active`, dan `BookingRepository.IsApproverAssigned` + `updated_at`).*
+  - Daftar, filter, detail (`updated_at`), dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs`).
+  - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC, kepemilikan student, dan penugasan `approver_rooms` (`migrations/004`).
+  - Wiring lengkap di `main.go`, pengaman database uji `campus_space_test` (`app/repository/test_helper_test.go`), dan [docs/CampusSpace_Postman_Collection.json](docs/CampusSpace_Postman_Collection.json).
+  - *(Catatan verifikasi: pengujian integration test PostgreSQL dan uji live Postman pasca-PR #26 perlu dijalankan untuk verifikasi end-to-end akhir).*
 
-### Prioritas finalisasi tahap berikutnya *(Rancangan Target)*
+### Target perapihan arsitektur berikutnya *(Belum Diimplementasikan di Kode)*
 
-- **`Idempotency-Key` pada `POST /bookings/`:** Menggunakan PostgreSQL (`idempotency_keys`, `migrations/005`, tanpa Redis) untuk mencegah booking ganda akibat *retry* request. *(Baru dikerjakan setelah modul Booking selesai diintegrasikan ke `main` dan teruji).*
+- **Satu pintu registrasi route (`route/route.go`):** Memusatkan pendaftaran seluruh endpoint (`route/room.go` dan `route/booking.go` tetap terpisah) serta pemasangan middleware.
+- **Middleware dasar aplikasi (`middleware/`):** Middleware non-JWT yang dibutuhkan arsitektur (terpisah dari autentikasi/JWT yang masih *future scope*).
+- **Struktur folder testing target (`tests/unit/` & `tests/integration/`):** Migrasi terkoordinasi dari `app/service/*_test.go` dan `app/repository/*_test.go` bersama Marsha & Robithoh.
+
+### Prioritas finalisasi fungsional berikutnya *(Rancangan Target)*
+
+- **`Idempotency-Key` pada `POST /bookings/`:** Menggunakan PostgreSQL (`idempotency_keys`, `migrations/005`, tanpa Redis) untuk mencegah booking ganda akibat *retry* request. *(Belum diimplementasikan).*
 
 ### Pengembangan tambahan *(Future Scope — Di Luar Target Saat Ini)*
 
@@ -74,7 +75,7 @@ Sistem ini bertujuan mempermudah pengelolaan inventaris ruangan, memeriksa keter
 
 ## 5. Rancangan Database
 
-Skema database inti terdiri dari tabel aktual di `migrations/001`–`003` (`rooms`, `users`, `bookings`, `booking_logs`) ditambah tabel `approver_rooms` (`migrations/004`) pada tahap penyelesaian Booking:
+Skema database aktual (`migrations/001`–`004` di `main`) terdiri dari lima tabel utama: `rooms`, `users`, `bookings`, `booking_logs`, dan `approver_rooms`:
 
 ### Tabel `rooms` (`migrations/001`)
 
@@ -88,7 +89,7 @@ Skema database inti terdiri dari tabel aktual di `migrations/001`–`003` (`room
 | `is_active` | `BOOLEAN` | Status aktif ruangan (default `TRUE`) |
 | `created_at` | `TIMESTAMPTZ` | Waktu pembuatan |
 
-### Tabel `users` (`migrations/002` — sedang dilengkapi `is_active`)
+### Tabel `users` (`migrations/002`)
 
 | Kolom | Tipe | Keterangan |
 | --- | --- | --- |
@@ -97,10 +98,10 @@ Skema database inti terdiri dari tabel aktual di `migrations/001`–`003` (`room
 | `email` | `VARCHAR(100)` | Email pengguna (`UNIQUE`) |
 | `password_hash` | `TEXT` | Hash password (tidak diekspos JSON) |
 | `role` | `VARCHAR(20)` | `student`, `approver`, `admin` |
-| `is_active` | `BOOLEAN` | Status aktif user *(target perbaikan `002`)* |
+| `is_active` | `BOOLEAN` | Status aktif user (default `TRUE`) |
 | `created_at` | `TIMESTAMPTZ` | Waktu pembuatan |
 
-### Tabel `bookings` (`migrations/003` — sedang dilengkapi `updated_at` & index komposit)
+### Tabel `bookings` (`migrations/003`)
 
 | Kolom | Tipe | Keterangan |
 | --- | --- | --- |
@@ -112,7 +113,7 @@ Skema database inti terdiri dari tabel aktual di `migrations/001`–`003` (`room
 | `end_time` | `TIMESTAMPTZ` | Waktu selesai |
 | `status` | `VARCHAR(20)` | `pending`, `approved`, `rejected`, `cancelled` |
 | `created_at` | `TIMESTAMPTZ` | Waktu pengajuan |
-| `updated_at` | `TIMESTAMPTZ` | Waktu pembaruan status *(target perbaikan `003`)* |
+| `updated_at` | `TIMESTAMPTZ` | Waktu pembaruan status terakhir |
 
 ### Tabel `booking_logs` (`migrations/003`)
 
@@ -126,7 +127,7 @@ Skema database inti terdiri dari tabel aktual di `migrations/001`–`003` (`room
 | `note` | `TEXT` | Catatan perubahan |
 | `created_at` | `TIMESTAMPTZ` | Waktu pencatatan |
 
-### Tabel `approver_rooms` *(Target Penyelesaian Booking — `migrations/004`)*
+### Tabel `approver_rooms` (`migrations/004`)
 
 | Kolom | Tipe | Keterangan |
 | --- | --- | --- |
@@ -227,15 +228,14 @@ Siapkan database PostgreSQL (`campus_space` untuk development dan `campus_space_
 - `DB_NAME` (default `campus_space`)
 - `DB_SSLMODE` (default `disable`)
 
-Terapkan migration SQL yang tersedia ke database yang sesuai via `psql`:
+Terapkan seluruh migration SQL (`001`–`004`) ke database yang sesuai via `psql`:
 
 ```bash
 psql -U postgres -d campus_space -f migrations/001_create_rooms_table.sql
 psql -U postgres -d campus_space -f migrations/002_create_users_table.sql
 psql -U postgres -d campus_space -f migrations/003_create_bookings_and_logs_table.sql
+psql -U postgres -d campus_space -f migrations/004_create_approver_rooms_table.sql
 ```
-
-*(Catatan: `migrations/004_create_approver_rooms_table.sql` sedang disiapkan dalam penyelesaian tahap Booking).*
 
 Jalankan server:
 
@@ -243,7 +243,7 @@ Jalankan server:
 go run .
 ```
 
-Menjalankan pemeriksaan dan pengujian:
+Menjalankan pemeriksaan dan pengujian (struktur aktual `56a099e`; struktur target setelah migrasi folder test adalah `tests/unit/` dan `tests/integration/`):
 
 ```bash
 # Verifikasi kompilasi dan analisis statis
@@ -253,7 +253,7 @@ go vet ./...
 # Unit tests (murni Go dengan mock, tanpa PostgreSQL)
 go test -v -count=1 ./...
 
-# Integration tests repository (WAJIB arahkan ke database uji campus_space_test)
+# Integration tests repository (WAJIB pada database uji campus_space_test)
 TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
 ```
 
@@ -269,10 +269,10 @@ TEST_DB_NAME=campus_space_test go test -tags=integration -v ./app/repository
 
 | Komponen | Status |
 | --- | --- |
-| Struktur project Go/Fiber, `config`, dan koneksi PostgreSQL (`pgx/v5/stdlib`) | Implemented & Terintegrasi di `main` |
-| Health check `GET /` & CRUD Rooms (`/rooms/*`, `migrations/001`, soft delete) | Implemented & Terintegrasi di `main` |
-| Build (`go build ./...`), `go vet ./...`, dan unit test service di `main` | Lulus (terverifikasi pada audit `c2b63d8`) |
-| Booking & User (`002` `is_active`, `003` `updated_at`, `004` `approver_rooms`, RBAC, error mapping route, wiring `main.go`) | Dalam proses integrasi & perbaikan (`dev/marsha` & `dev/robithoh`) |
-| `helper/response.go` dan `route/route.go` | Opsi perapihan struktur *(belum dipisahkan)* |
-| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Rancangan target fase berikutnya *(setelah Booking selesai)* |
-| Auth/JWT, `middleware/`, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |
+| Struktur project Go/Fiber, `config`, koneksi PostgreSQL (`pgx/v5/stdlib`), Health check `GET /` | Terintegrasi di `main` |
+| CRUD Rooms (`/rooms/*`, `migrations/001`, soft delete) | Terintegrasi di `main` |
+| Modul Booking & User (`migrations/002`–`004`, model, repo + `openSafeTestDB`, service RBAC, route, wiring `main.go`, Postman Collection) | Terintegrasi di `main` (PR #23, #24, #26) — *perlu verifikasi integration DB & live Postman* |
+| Satu pintu registrasi `route/route.go` & middleware dasar non-JWT (`middleware/`) | Target arsitektur berikutnya *(belum diimplementasikan)* |
+| Migrasi struktur folder testing ke `tests/unit/` & `tests/integration/` | Target struktur *(perlu koordinasi Marsha & Robithoh)* |
+| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Rancangan target *(belum diimplementasikan)* |
+| Auth/JWT, middleware token, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |
