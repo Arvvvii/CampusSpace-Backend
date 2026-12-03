@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CampusSpace Backend API",
-    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), dan Modul Bookings lengkap (migrations/001-004, RBAC, approver_rooms, overlap/status transition) sesuai docs/API_SPEC.md. Fitur Idempotency-Key dan Auth/JWT belum diimplementasikan.",
+    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), Modul Bookings lengkap (migrations/001-005, RBAC, approver_rooms, overlap/status transition), dan Idempotency-Key pada POST /bookings/ sesuai docs/API_SPEC.md. Fitur Auth/JWT masih berstatus future scope.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -139,11 +139,86 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
               }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Praktikum Pemrograman Backend\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Idempotency Replay Same Key & Payload - 201 Created (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Praktikum Pemrograman Backend\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Idempotency Payload Mismatch - 409 Conflict (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Payload Berbeda Dengan Key Sama\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Missing Idempotency-Key Header - 400 Bad Request (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Tanpa Header Idempotency-Key\",\n  \"start_time\": \"2026-11-25T13:00:00Z\",\n  \"end_time\": \"2026-11-25T15:00:00Z\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/bookings/",
@@ -160,6 +235,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-overlap-001"
               }
             ],
             "body": {
@@ -181,6 +260,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-002"
               }
             ],
             "body": {

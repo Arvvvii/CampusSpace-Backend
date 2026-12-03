@@ -271,5 +271,5 @@ TEST_DB_NAME=campus_space_test go test -tags=integration -count=1 -v ./tests/int
 | Modul Booking & User (`migrations/002`–`004`, model, repo + `openSafeTestDB`, service RBAC, route, wiring `main.go`, Postman Collection) | Terintegrasi di `main` (PR #23, #24, #26) — terverifikasi unit, integration DB, & live Postman |
 | Satu pintu registrasi `route/route.go` & middleware dasar non-JWT (`middleware/middleware.go`) | Terintegrasi di `main` (PR #29: `Recover`, `RequestID`, `Logger`; Auth JWT tetap future scope) |
 | Migrasi struktur folder testing ke `tests/unit/` & `tests/integration/` | Terintegrasi di `main` (PR #28 `tests/integration/repository/` & PR #30 `tests/unit/service/`) |
-| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Rancangan target *(belum diimplementasikan)* |
+| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Diimplementasikan di `dev/arvi` (PostgreSQL + SHA-256 + TTL 24 jam + replay `201` / mismatch `409` / missing `400`) |
 | Auth/JWT, middleware token, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |

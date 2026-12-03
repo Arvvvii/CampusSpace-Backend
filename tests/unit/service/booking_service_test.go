@@ -12,15 +12,16 @@ import (
 )
 
 type mockBookingRepository struct {
-	createWithLockFunc     func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error
-	getByIDFunc            func(ctx context.Context, id int64) (*model.Booking, error)
-	getAllFunc             func(ctx context.Context) ([]model.Booking, error)
-	getByUserIDFunc        func(ctx context.Context, userID int64) ([]model.Booking, error)
-	getByRoomIDFunc        func(ctx context.Context, roomID int64) ([]model.Booking, error)
-	checkAvailabilityFunc  func(ctx context.Context, roomID int64, startTime, endTime time.Time, excludeID ...int64) (bool, error)
-	updateStatusFunc       func(ctx context.Context, bookingID int64, toStatus string, log *model.BookingLog) error
-	getLogsByBookingIDFunc func(ctx context.Context, bookingID int64) ([]model.BookingLog, error)
-	isApproverAssignedFunc func(ctx context.Context, approverID, roomID int64) (bool, error)
+	createWithLockFunc               func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error
+	createWithLockAndIdempotencyFunc func(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog, idem *model.IdempotencyInput, buildResponse func(created *model.Booking) (int, []byte, error)) (*model.IdempotentBookingResult, error)
+	getByIDFunc                      func(ctx context.Context, id int64) (*model.Booking, error)
+	getAllFunc                       func(ctx context.Context) ([]model.Booking, error)
+	getByUserIDFunc                  func(ctx context.Context, userID int64) ([]model.Booking, error)
+	getByRoomIDFunc                  func(ctx context.Context, roomID int64) ([]model.Booking, error)
+	checkAvailabilityFunc            func(ctx context.Context, roomID int64, startTime, endTime time.Time, excludeID ...int64) (bool, error)
+	updateStatusFunc                 func(ctx context.Context, bookingID int64, toStatus string, log *model.BookingLog) error
+	getLogsByBookingIDFunc           func(ctx context.Context, bookingID int64) ([]model.BookingLog, error)
+	isApproverAssignedFunc           func(ctx context.Context, approverID, roomID int64) (bool, error)
 }
 
 func (m *mockBookingRepository) CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
@@ -28,6 +29,23 @@ func (m *mockBookingRepository) CreateWithLock(ctx context.Context, booking *mod
 		return m.createWithLockFunc(ctx, booking, initialLog)
 	}
 	return nil
+}
+
+func (m *mockBookingRepository) CreateWithLockAndIdempotency(
+	ctx context.Context,
+	booking *model.Booking,
+	initialLog *model.BookingLog,
+	idem *model.IdempotencyInput,
+	buildResponse func(created *model.Booking) (int, []byte, error),
+) (*model.IdempotentBookingResult, error) {
+	if m.createWithLockAndIdempotencyFunc != nil {
+		return m.createWithLockAndIdempotencyFunc(ctx, booking, initialLog, idem, buildResponse)
+	}
+	return &model.IdempotentBookingResult{
+		Booking:        booking,
+		Replayed:       false,
+		ResponseStatus: 201,
+	}, nil
 }
 
 func (m *mockBookingRepository) GetByID(ctx context.Context, id int64) (*model.Booking, error) {

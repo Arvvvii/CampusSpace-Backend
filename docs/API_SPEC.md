@@ -239,21 +239,21 @@ Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, ata
        "end_time": "2026-11-20T11:00:00Z"
      }
      ```
-   - **Header Tambahan Rancangan Target (`Belum Diimplementasikan — Fase Berikutnya Setelah Booking`):**
-     - `Idempotency-Key`: string unik baru (misal UUID v4) per pengajuan baru. **Sebelum fitur idempotency diterapkan**, endpoint mengikuti perilaku aktual tanpa mewajibkan header ini. **Setelah fitur idempotency aktif**, header `Idempotency-Key` **WAJIB** dikirim pada `POST /bookings/`; request tanpa header ditolak dengan HTTP `400 Bad Request` dan response envelope standar. Rancangan lengkap tersedia di `docs/ARCHITECTURE.md` Bagian 5.3.
+   - **Header Wajib (`Idempotency-Key`):**
+     - `Idempotency-Key`: string unik (maksimal 128 karakter, misal UUID v4) per pengajuan booking baru. Request tanpa header, bernilai kosong, atau melebihi 128 karakter ditolak dengan HTTP `400 Bad Request` dan response envelope standar.
    - Aturan:
      - Hanya `student` aktif (`is_active = TRUE`) yang boleh mengajukan booking; `admin` dan `approver` ditolak (`403 Forbidden`).
      - Hanya ruangan aktif (`is_active = TRUE`) yang dapat dipesan.
      - Status awal selalu `pending` dan transaksi wajib membuat initial log di `booking_logs` secara atomik dengan locking baris ruangan (`SELECT ... FOR UPDATE`).
      - `pending` dan `approved` menahan slot; `rejected` dan `cancelled` tidak menahan slot.
      - Overlap: `existing.start_time < requested.end_time AND existing.end_time > requested.start_time`. Interval bersebelahan diperbolehkan.
-     - *(Rancangan Target Idempotency — Belum Diimplementasikan)*: Key diikat pada `(user_id, endpoint, idempotency_key)` dengan TTL **24 jam**. Jika key + `request_hash` (SHA-256 payload ternormalisasi) sama dengan operasi pertama yang sudah commit di `idempotency_keys`, server mengembalikan ulang status dan `response_body` yang tersimpan tanpa membuat baris booking baru. Jika key sama dipakai ulang dengan payload berbeda, server mengembalikan `409 Conflict`. Pembersihan key kedaluwarsa dilakukan secara sederhana saat ada request baru yang memeriksa key.
+     - Idempotency (`migrations/005`, tabel `idempotency_keys`): Key diikat pada `(user_id, endpoint, idempotency_key)` dengan TTL **24 jam**. Jika key + `request_hash` (SHA-256 payload ternormalisasi) sama dengan operasi pertama yang sudah commit di `idempotency_keys`, server mengembalikan ulang status (`201`) dan `response_body` yang tersimpan tanpa membuat baris booking baru. Jika key sama dipakai ulang dengan payload berbeda, server mengembalikan `409 Conflict`. Key yang sudah kedaluwarsa (`expires_at < NOW()`) dibersihkan/diperbarui secara aman saat ada request baru.
    - Pemetaan HTTP error:
-     - `201 Created`: booking berhasil dibuat dengan status `pending` (atau hasil *replay* idempotency yang valid setelah fitur idempotency diimplementasikan).
-     - `400 Bad Request`: JSON tidak valid, atau *(setelah fitur idempotency diterapkan)* header `Idempotency-Key` kosong/tidak dikirim.
+     - `201 Created`: booking berhasil dibuat dengan status `pending` (atau hasil *replay* idempotency yang valid).
+     - `400 Bad Request`: JSON tidak valid, atau header `Idempotency-Key` kosong/tidak dikirim/melebihi 128 karakter.
      - `403 Forbidden`: user nonaktif atau role bukan `student` (akses ditolak).
      - `404 Not Found`: user atau ruangan tidak ditemukan.
-     - `409 Conflict`: ruangan nonaktif, jadwal bertabrakan, atau *(rancangan target)* `Idempotency-Key` dipakai ulang dengan payload berbeda.
+     - `409 Conflict`: ruangan nonaktif, jadwal bertabrakan, atau `Idempotency-Key` dipakai ulang dengan payload berbeda.
      - `422 Unprocessable Entity`: validasi payload gagal (`user_id`/`room_id` invalid, `purpose` kosong, rentang waktu tidak valid termasuk zero timestamp).
 6. **`PATCH /bookings/:id/status`**
 

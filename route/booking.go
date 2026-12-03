@@ -3,6 +3,7 @@ package route
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -53,8 +54,16 @@ func resolveActorID(c *fiber.Ctx, bodyID int64) int64 {
 	return bodyID
 }
 
-// CreateBooking menangani pengajuan reservasi baru (POST /bookings).
+// CreateBooking menangani pengajuan reservasi baru (POST /bookings) dengan header wajib Idempotency-Key.
 func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
+	idempotencyKey := strings.TrimSpace(c.Get("Idempotency-Key"))
+	if idempotencyKey == "" {
+		return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key wajib diisi", nil)
+	}
+	if len(idempotencyKey) > 128 {
+		return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key maksimal 128 karakter", nil)
+	}
+
 	var req model.CreateBookingRequest
 	if err := c.BodyParser(&req); err != nil {
 		return jsonError(c, fiber.StatusBadRequest, "Format JSON tidak valid", nil)
@@ -62,8 +71,12 @@ func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 
 	req.UserID = resolveActorID(c, req.UserID)
 
-	booking, err := h.service.CreateBooking(c.Context(), &req)
+	result, err := h.service.CreateBookingWithIdempotency(c.Context(), &req, idempotencyKey)
 	if err != nil {
+		if errors.Is(err, service.ErrIdempotencyKeyRequired) ||
+			errors.Is(err, service.ErrIdempotencyKeyTooLong) {
+			return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key tidak valid", err.Error())
+		}
 		if errors.Is(err, service.ErrInvalidUserID) ||
 			errors.Is(err, service.ErrInvalidRoomID) ||
 			errors.Is(err, service.ErrPurposeRequired) ||
@@ -85,13 +98,21 @@ func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 		if errors.Is(err, repository.ErrRoomNotActive) {
 			return jsonError(c, fiber.StatusConflict, "Ruangan berstatus nonaktif dan tidak dapat dipesan", nil)
 		}
+		if errors.Is(err, repository.ErrIdempotencyKeyConflict) {
+			return jsonError(c, fiber.StatusConflict, "Idempotency-Key sudah digunakan dengan payload yang berbeda", nil)
+		}
 		if errors.Is(err, repository.ErrBookingConflict) {
 			return jsonError(c, fiber.StatusConflict, "Jadwal reservasi bertabrakan dengan reservasi lain", nil)
 		}
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal membuat reservasi", nil)
 	}
 
-	return jsonSuccess(c, fiber.StatusCreated, "Reservasi berhasil diajukan", booking)
+	if result.Replayed {
+		c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)
+		return c.Status(result.ResponseStatus).Send(result.ResponseBody)
+	}
+
+	return jsonSuccess(c, fiber.StatusCreated, "Reservasi berhasil diajukan", result.Booking)
 }
 
 // CheckAvailability memeriksa apakah ruangan tersedia pada rentang waktu tertentu (GET /bookings/availability).
