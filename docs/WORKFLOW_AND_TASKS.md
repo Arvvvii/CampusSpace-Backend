@@ -191,15 +191,97 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 
 ---
 
-## 7. Fase Berikutnya & Future Scope *(Belum Dikerjakan Sekarang)*
+## 7. Fase Berikutnya: Kontrak Final `Idempotency-Key` & Future Scope
 
-1. **Fase Berikutnya Setelah Booking Selesai — `Idempotency-Key`:**
-   - Baru dimulai **setelah** modul Booking & `004` ter-merge ke `main`, lulus seluruh test, dan tim menyepakati kontrak Go tertulis untuk `Idempotency-Key`.
-   - Cakupan: `migrations/005` (`idempotency_keys` 9 kolom, `UNIQUE (user_id, endpoint, idempotency_key)`), wajib header setelah aktif (`400`), SHA-256 payload ternormalisasi, replay (`201`), payload mismatch (`409`), TTL 24 jam + pembersihan saat cek request baru tanpa Redis/worker/scheduler, transaksi atomik, dan 8 skenario uji (lihat `docs/ARCHITECTURE.md` Bagian 5.3).
-2. **Future Scope (Di Luar Target Finalisasi Saat Ini):**
-   - Registrasi & login (JWT/session) dan middleware autentikasi/otorisasi di `middleware/`.
-   - Endpoint CRUD manajemen user & penugasan `approver_rooms`.
-   - Transactional Outbox (`outbox_events`), Outbox Relay, Redis, Asynq, dan Notification Worker.
+### A. Kontrak Go Final `Idempotency-Key` (Disetujui Git Master — Siap Implementasi)
+
+Keputusan teknis berikut melengkapi `docs/ARCHITECTURE.md` Bagian 5.3 dan menjadi acuan tunggal lintas layer (`app/model`, `app/repository`, `app/service`, `route`, dan `migrations/005`):
+
+1. **Struct Bersama Fiber-Neutral (`app/model/idempotency.go`):**
+   ```go
+   // APIResponseEnvelope adalah representasi response envelope standar yang netral terhadap Fiber.
+   type APIResponseEnvelope struct {
+       Success bool   `json:"success"`
+       Message string `json:"message"`
+       Data    any    `json:"data"`
+       Errors  any    `json:"errors"`
+   }
+
+   // IdempotencyRecord merepresentasikan baris pada tabel idempotency_keys.
+   type IdempotencyRecord struct {
+       ID             int64           `json:"id" db:"id"`
+       UserID         int64           `json:"user_id" db:"user_id"`
+       Endpoint       string          `json:"endpoint" db:"endpoint"`
+       IdempotencyKey string          `json:"idempotency_key" db:"idempotency_key"`
+       RequestHash    string          `json:"request_hash" db:"request_hash"`
+       ResponseStatus *int            `json:"response_status" db:"response_status"`
+       ResponseBody   json.RawMessage `json:"response_body" db:"response_body"`
+       CreatedAt      time.Time       `json:"created_at" db:"created_at"`
+       ExpiresAt      time.Time       `json:"expires_at" db:"expires_at"`
+   }
+
+   // IdempotencyInput membawa metadata key untuk operasi idempotent di repository.
+   type IdempotencyInput struct {
+       Key         string        // nilai header Idempotency-Key (sudah di-trim, 1..128 karakter)
+       Endpoint    string        // default: "POST /bookings/"
+       RequestHash string        // SHA-256 hex lowercase 64 karakter
+       TTL         time.Duration // default: 24 * time.Hour
+   }
+
+   // IdempotentBookingResult membedakan hasil booking baru vs replay response tersimpan.
+   type IdempotentBookingResult struct {
+       Booking        *Booking        // terisi jika booking baru dibuat (Replayed == false)
+       Replayed       bool            // true jika hasil replay dari idempotency_keys
+       ResponseStatus int             // HTTP status code (201)
+       ResponseBody   json.RawMessage // JSON response envelope tersimpan
+   }
+   ```
+2. **Signature Method & Sentinel Errors (Additive — Method Lama Tetap Dipertahankan):**
+   - **Repository (`app/repository/booking_repository.go`):**
+     - Sentinel error baru: `ErrIdempotencyKeyConflict = errors.New("idempotency key already used with different request payload")` (`409 Conflict`).
+     - Method baru pada `BookingRepository`:
+       ```go
+       CreateWithLockAndIdempotency(
+           ctx context.Context,
+           booking *model.Booking,
+           initialLog *model.BookingLog,
+           idem *model.IdempotencyInput,
+           buildResponse func(created *model.Booking) (status int, body []byte, err error),
+       ) (*model.IdempotentBookingResult, error)
+       ```
+       *(Jika `buildResponse == nil`, repository fallback membuat `201` + `json.Marshal(model.APIResponseEnvelope{Success: true, Message: "Reservasi berhasil diajukan", Data: booking, Errors: nil})` sehingga repository tidak pernah mengimpor Fiber).*
+   - **Service (`app/service/booking_service.go`):**
+     - Sentinel error baru: `ErrIdempotencyKeyRequired = errors.New("idempotency key is required")` (`400 Bad Request`) dan `ErrIdempotencyKeyTooLong = errors.New("idempotency key must not exceed 128 characters")` (`400 Bad Request`).
+     - Method baru pada `BookingService`:
+       ```go
+       CreateBookingWithIdempotency(
+           ctx context.Context,
+           req *model.CreateBookingRequest,
+           idempotencyKey string,
+       ) (*model.IdempotentBookingResult, error)
+       ```
+   - **Route (`route/booking.go`):**
+     - Header `Idempotency-Key` baru **diwajibkan** setelah `route/booking.go` beralih memanggil `CreateBookingWithIdempotency`.
+     - Jika `result.Replayed == true`, tulis langsung `c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)` dan `return c.Status(result.ResponseStatus).Send(result.ResponseBody)`.
+3. **Normalisasi & SHA-256 `request_hash` Deterministik:**
+   - Gunakan struct (bukan `map`) agar urutan field JSON deterministik: `user_id`, `room_id`, `purpose` (`strings.TrimSpace`), `start_time` (`UTC().Format(time.RFC3339)`), `end_time` (`UTC().Format(time.RFC3339)`).
+   - Hash menggunakan `crypto/sha256` + `encoding/hex` (lowercase 64 karakter).
+4. **Alur Transaksi PostgreSQL Atomik & Anti-Race (`CreateWithLockAndIdempotency`):**
+   - `BEGIN` → klaim key dengan `INSERT INTO idempotency_keys (user_id, endpoint, idempotency_key, request_hash, expires_at) VALUES (...) ON CONFLICT (user_id, endpoint, idempotency_key) DO NOTHING RETURNING id`.
+   - Jika konflik (`sql.ErrNoRows`), lakukan `SELECT ... (expires_at < NOW()) AS is_expired FROM idempotency_keys WHERE user_id = $1 AND endpoint = $2 AND idempotency_key = $3 FOR UPDATE` (jika `sql.ErrNoRows` karena transaksi paralel rollback, ulangi klaim `INSERT` maksimal 1x).
+   - Jika baris aktif (`!is_expired`): `request_hash` beda → `ROLLBACK` + `ErrIdempotencyKeyConflict` (`409`); `request_hash` sama → return `Replayed: true` dengan `response_status` & `response_body` tersimpan.
+   - Jika baris kedaluwarsa (`is_expired`): update in-place baris terkunci (`request_hash`, `response_status = NULL`, `response_body = NULL`, `created_at = NOW()`, `expires_at = NOW() + TTL`), lalu lanjut buat booking.
+   - Lanjutkan alur booking (`FOR SHARE` user, `FOR UPDATE` room, cek overlap, `INSERT bookings RETURNING id, created_at, updated_at`, `INSERT booking_logs`), panggil `buildResponse(booking)`, `UPDATE idempotency_keys SET response_status = $1, response_body = $2 WHERE id = $3`, lalu `COMMIT`. Setiap kegagalan wajib `ROLLBACK` penuh.
+5. **Pembagian Implementasi & Koordinasi:**
+   - **Langkah awal (koordinasi karena laptop Robithoh sedang bermasalah):** `app/model/idempotency.go` dapat dimasukkan sebagai PR kecil kontrak model terlebih dahulu oleh Arvi (atau Marsha dengan persetujuan Arvi) tanpa menyentuh file Robithoh lainnya, agar Marsha bisa langsung mengerjakan `migrations/005` + repository tanpa terblokir.
+   - **Marsha (`dev/marsha`):** `migrations/005_create_idempotency_keys_table.sql`, implementasi `CreateWithLockAndIdempotency` di `app/repository/booking_repository.go`, dan 8 skenario integration test di `tests/integration/repository/`.
+   - **Robithoh (`dev/robithoh`):** `CreateBookingWithIdempotency` + helper normalisasi/SHA-256 di `app/service/booking_service.go`, pembacaan header `Idempotency-Key` & replay response di `route/booking.go`, dan unit tests di `tests/unit/service/`.
+   - **Arvi (`dev/arvi`):** Update `docs/API_SPEC.md` & `docs/CampusSpace_Postman_Collection.json`, review/merge PR, dan verifikasi end-to-end.
+
+### B. Future Scope (Di Luar Target Finalisasi Saat Ini)
+- Registrasi & login (JWT/session) dan middleware autentikasi/otorisasi di `middleware/`.
+- Endpoint CRUD manajemen user & penugasan `approver_rooms`.
+- Transactional Outbox (`outbox_events`), Outbox Relay, Redis, Asynq, dan Notification Worker.
 
 ---
 
