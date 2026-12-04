@@ -62,31 +62,31 @@ database        Koneksi PostgreSQL dan connection pool
 helper          Fungsi bantuan lintas package (saat ini placeholder)
 middleware      Middleware aplikasi (target middleware dasar vs auth JWT future scope; saat ini placeholder)
 route           Registrasi endpoint HTTP (target satu pintu route/route.go + route/room.go + route/booking.go)
-migrations      SQL migration (001-004)
+migrations      SQL migration (001-005)
 main.go         Dependency wiring dan entry point
 ```
 
 Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`; struktur mengikuti Modul 4.
 
 **Struktur route & middleware:**
-- `route/route.go` *(diimplementasikan di `dev/arvi`)*: satu pintu registrasi seluruh endpoint (`RegisterRoutes`) dan pemasangan middleware dasar.
-- `route/room.go` *(sudah ada)*: endpoint khusus Rooms (`RegisterRoomRoutes`).
-- `route/booking.go` *(sudah ada)*: endpoint khusus Bookings (`RegisterBookingRoutes`).
-- `middleware/middleware.go` *(diimplementasikan di `dev/arvi`)*: memasang **middleware dasar aplikasi (non-JWT)** yaitu `Recover`, `RequestID`, dan `Logger` (tanpa mencatat body/header sensitif dan tanpa dependency eksternal baru). **Authentication & authorization berbasis JWT/session** tetap berstatus **Future Scope** (belum diimplementasikan).
+- `route/route.go`: satu-satunya pintu registrasi seluruh endpoint (`RegisterRoutes`) dan pemasangan middleware aplikasi, autentikasi, serta otorisasi role.
+- `route/room.go`: implementasi route khusus Rooms (`RoomRoute`).
+- `route/booking.go`: implementasi route khusus Bookings (`BookingRoute`).
+- `middleware/middleware.go`: memasang middleware dasar aplikasi (`Recover`, `RequestID`, `Logger`) tanpa dependency eksternal baru.
+- `middleware/auth.go`: memasang middleware autentikasi (`Authenticate` berbasis header `X-User-ID` yang memverifikasi user aktif ke PostgreSQL dan mengisi `c.Locals("user_id")` & `c.Locals("user_role")`) serta otorisasi RBAC (`AuthorizeRoles`). Endpoint registrasi/login berbasis JWT/token kriptografis tetap berstatus **Future Scope**.
 
-**Status implementasi package pada `main` saat ini (`56a099e`):**
+**Status implementasi package saat ini:**
 
-- **Sudah terintegrasi di `main`:**
+- **Sudah diimplementasikan:**
   - Fondasi `config/`, `database/`, health check `GET /`, serta CRUD Rooms (`migrations/001`, `room.go`, `room_repository.go`, `room_service.go`, `route/room.go`).
-  - Modul Users & Bookings: model (`app/model/user.go`, `booking.go`), service RBAC & validasi (`app/service/booking_service.go`), route (`route/booking.go`), dan unit tests `app/service/*_test.go` *(PR #23 Robithoh)*; wiring `main.go` & `docs/CampusSpace_Postman_Collection.json` *(PR #24 Arvi)*; `migrations/002`–`004` (`users.is_active`, `bookings.updated_at` + composite index, `approver_rooms`), `UserRepository`, `BookingRepository` (`IsApproverAssigned`, `FOR SHARE`/`FOR UPDATE`, `updated_at`), dan integration test dengan pengaman `openSafeTestDB` (`campus_space_test` di `app/repository/test_helper_test.go`) *(PR #26 Marsha)*.
-  - *Catatan verifikasi:* Pengujian gabungan penuh (integration test PostgreSQL & pengujian live Postman) pasca-merge PR #26 perlu dijalankan dan diverifikasi tersendiri sebelum dinyatakan lulus end-to-end.
-- **Target perapihan arsitektur berikutnya (belum diimplementasikan di kode):** `route/route.go` (satu pintu registrasi route & middleware), `middleware/` (middleware dasar aplikasi non-JWT), `helper/response.go` (bila disepakati), serta migrasi terkoordinasi struktur test ke `tests/unit/` dan `tests/integration/`.
-- **Prioritas finalisasi fungsional berikutnya (belum diimplementasikan):** `Idempotency-Key` pada `POST /bookings/` dan tabel PostgreSQL `idempotency_keys` (`migrations/005`).
-- **Future scope (di luar target saat ini):** Registrasi/login, JWT/session, middleware auth/RBAC berbasis token, API manajemen user & penugasan approver, Transactional Outbox, Outbox Relay, Redis, Asynq, dan Notification Worker. *(Dependency JWT/crypto maupun Redis/Asynq tidak boleh ditambahkan ke `go.mod` tanpa persetujuan tim).*
+  - Modul Users & Bookings: model (`user.go`, `booking.go`, `idempotency.go`), service RBAC, validasi, & SHA-256 `Idempotency-Key` (`booking_service.go`), route (`route/booking.go`), `migrations/002`–`005` (`users.is_active`, `bookings.updated_at` + composite index, `approver_rooms`, `idempotency_keys`), `UserRepository`, dan `BookingRepository` (`CreateWithLock`, `CreateWithLockAndIdempotency`, `IsApproverAssigned`, `FOR SHARE`/`FOR UPDATE`).
+  - Satu pintu registrasi `route/route.go` (`RegisterRoutes`), middleware dasar `middleware/middleware.go`, serta middleware autentikasi & otorisasi `middleware/auth.go`.
+  - Struktur folder testing terpisah: unit tests di `tests/unit/middleware/` & `tests/unit/service/` dan integration tests di `tests/integration/repository/` (dengan pengaman `openSafeTestDB` pada `campus_space_test`).
+- **Future scope (di luar target saat ini):** Registrasi/login berbasis JWT/session, API manajemen user & penugasan approver, Transactional Outbox, Outbox Relay, Redis, Asynq, dan Notification Worker. *(Dependency JWT/crypto maupun Redis/Asynq tidak boleh ditambahkan ke `go.mod` tanpa persetujuan tim).*
 
 ## 3. Skema database inti
 
-Skema database inti (`migrations/001`–`004`) terdiri atas `rooms`, `users`, `bookings`, `booking_logs`, serta tabel relasi `approver_rooms`.
+Skema database inti (`migrations/001`–`005`) terdiri atas `rooms`, `users`, `bookings`, `booking_logs`, `approver_rooms`, serta `idempotency_keys`.
 
 ### 3.1 `users` *(sudah dimigrasi pada `002_create_users_table.sql`, PR #26)*
 
@@ -245,9 +245,9 @@ Untuk perubahan status (`UpdateStatus`), transaksi mengunci baris booking target
 - **Isolation:** Row-level locking (`FOR UPDATE`) pada `rooms` dan `bookings` mencegah dua transaksi mengambil slot konflik atau mengubah status yang sama secara bersamaan.
 - **Durability:** Perubahan yang berhasil di-commit disimpan secara persisten oleh PostgreSQL.
 
-### 5.3 Idempotency-Key *(Rancangan Target — Belum Masuk Implementasi Aktif)*
+### 5.3 Idempotency-Key *(Sudah Diimplementasikan — `migrations/005`)*
 
-> **Status:** Fitur ini **belum diimplementasikan** dan **belum menjadi task aktif** selama penyelesaian & integrasi modul Booking masih berjalan. Bagian ini menjadi kontrak resmi fase berikutnya setelah modul Booking terintegrasi dan teruji di `main`.
+> **Status:** Fitur ini sudah diimplementasikan pada `migrations/005_create_idempotency_keys_table.sql`, `app/model/idempotency.go`, `BookingRepository.CreateWithLockAndIdempotency`, `BookingService.CreateBookingWithIdempotency`, dan `BookingRoute.CreateBooking`.
 
 Mekanisme ini mencegah pembuatan booking ganda apabila klien mengirim request `POST /bookings/` yang sama lebih dari sekali (misalnya akibat klik tombol berulang, koneksi terputus, atau *retry*). Seluruh mekanisme menggunakan **PostgreSQL dan `database/sql` tanpa Redis, worker, scheduler khusus, maupun Outbox**.
 

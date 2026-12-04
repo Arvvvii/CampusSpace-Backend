@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,11 +36,21 @@ var (
 
 	// ErrInvalidBookingData dikembalikan ketika data booking melanggar batasan integritas atau tidak valid.
 	ErrInvalidBookingData = errors.New("invalid booking data")
+
+	// ErrIdempotencyKeyConflict dikembalikan ketika Idempotency-Key yang sama dipakai dengan payload berbeda.
+	ErrIdempotencyKeyConflict = errors.New("idempotency key already used with different request payload")
 )
 
-// BookingRepository mendefinisikan kontrak operasi akses data tabel bookings, booking_logs, dan approver_rooms pada PostgreSQL.
+// BookingRepository mendefinisikan kontrak operasi akses data tabel bookings, booking_logs, approver_rooms, dan idempotency_keys pada PostgreSQL.
 type BookingRepository interface {
 	CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error
+	CreateWithLockAndIdempotency(
+		ctx context.Context,
+		booking *model.Booking,
+		initialLog *model.BookingLog,
+		idem *model.IdempotencyInput,
+		buildResponse func(created *model.Booking) (status int, body []byte, err error),
+	) (*model.IdempotentBookingResult, error)
 	GetByID(ctx context.Context, id int64) (*model.Booking, error)
 	GetAll(ctx context.Context) ([]model.Booking, error)
 	GetByUserID(ctx context.Context, userID int64) ([]model.Booking, error)
@@ -113,8 +124,7 @@ func scanBookings(rows *sql.Rows) ([]model.Booking, error) {
 	return bookings, nil
 }
 
-// CreateWithLock mengeksekusi transaksi atomic pencegahan double-booking dengan row-level lock pada ruangan dan verifikasi user aktif.
-func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
+func validateBookingAndInitialLog(booking *model.Booking, initialLog *model.BookingLog) error {
 	if booking == nil ||
 		booking.UserID <= 0 ||
 		booking.RoomID <= 0 ||
@@ -145,12 +155,11 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 		return ErrInvalidInitialStatus
 	}
 
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return nil
+}
 
+// createBookingInTx menjalankan lock user/ruangan, cek bentrok jadwal, insert booking, dan insert initial log dalam satu transaksi.
+func createBookingInTx(ctx context.Context, tx *sql.Tx, booking *model.Booking, initialLog *model.BookingLog) error {
 	// 1. Kunci baris user secara shared untuk memastikan user ada, aktif, dan berperan student
 	var userActive bool
 	var userRole string
@@ -160,7 +169,7 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 		WHERE id = $1
 		FOR SHARE
 	`
-	err = tx.QueryRowContext(ctx, lockUserQuery, booking.UserID).Scan(&userActive, &userRole)
+	err := tx.QueryRowContext(ctx, lockUserQuery, booking.UserID).Scan(&userActive, &userRole)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrUserNotFound
@@ -253,7 +262,188 @@ func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.B
 		return mapBookingConstraintError(err, ErrUserNotFound)
 	}
 
+	return nil
+}
+
+// CreateWithLock mengeksekusi transaksi atomic pencegahan double-booking dengan row-level lock pada ruangan dan verifikasi user aktif.
+func (r *bookingRepository) CreateWithLock(ctx context.Context, booking *model.Booking, initialLog *model.BookingLog) error {
+	if err := validateBookingAndInitialLog(booking, initialLog); err != nil {
+		return err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := createBookingInTx(ctx, tx, booking, initialLog); err != nil {
+		return err
+	}
+
 	return tx.Commit()
+}
+
+// CreateWithLockAndIdempotency mengeksekusi pembuatan booking atomik dengan perlindungan Idempotency-Key di PostgreSQL.
+func (r *bookingRepository) CreateWithLockAndIdempotency(
+	ctx context.Context,
+	booking *model.Booking,
+	initialLog *model.BookingLog,
+	idem *model.IdempotencyInput,
+	buildResponse func(created *model.Booking) (status int, body []byte, err error),
+) (*model.IdempotentBookingResult, error) {
+	if err := validateBookingAndInitialLog(booking, initialLog); err != nil {
+		return nil, err
+	}
+	if idem == nil || strings.TrimSpace(idem.Key) == "" || len(strings.TrimSpace(idem.Key)) > 128 || len(strings.TrimSpace(idem.RequestHash)) != 64 {
+		return nil, ErrInvalidBookingData
+	}
+
+	key := strings.TrimSpace(idem.Key)
+	endpoint := strings.TrimSpace(idem.Endpoint)
+	if endpoint == "" {
+		endpoint = "POST /bookings/"
+	}
+	ttlSeconds := int64(idem.TTL.Seconds())
+	if ttlSeconds <= 0 {
+		ttlSeconds = int64((24 * time.Hour).Seconds())
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// 1. Klaim Idempotency-Key secara atomik (ON CONFLICT DO NOTHING + SELECT FOR UPDATE bila bentrok)
+	var idemID int64
+	claimQuery := `
+		INSERT INTO idempotency_keys (user_id, endpoint, idempotency_key, request_hash, expires_at)
+		VALUES ($1, $2, $3, $4, NOW() + ($5 * INTERVAL '1 second'))
+		ON CONFLICT (user_id, endpoint, idempotency_key) DO NOTHING
+		RETURNING id
+	`
+
+	for attempt := 0; attempt < 2; attempt++ {
+		err = tx.QueryRowContext(ctx, claimQuery, booking.UserID, endpoint, key, idem.RequestHash, ttlSeconds).Scan(&idemID)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, mapBookingConstraintError(err, ErrUserNotFound)
+		}
+
+		// Key sudah ada: kunci barisnya agar request paralel menunggu hasil transaksi pertama
+		var existingID int64
+		var existingHash string
+		var respStatus sql.NullInt64
+		var respBody []byte
+		var isExpired bool
+
+		lockKeyQuery := `
+			SELECT id, request_hash, response_status, response_body, (expires_at < NOW()) AS is_expired
+			FROM idempotency_keys
+			WHERE user_id = $1 AND endpoint = $2 AND idempotency_key = $3
+			FOR UPDATE
+		`
+		err = tx.QueryRowContext(ctx, lockKeyQuery, booking.UserID, endpoint, key).Scan(
+			&existingID,
+			&existingHash,
+			&respStatus,
+			&respBody,
+			&isExpired,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Transaksi paralel sebelumnya rollback, ulangi klaim key
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		// Jika key masih aktif (belum kedaluwarsa)
+		if !isExpired {
+			if existingHash != idem.RequestHash {
+				return nil, ErrIdempotencyKeyConflict
+			}
+			if !respStatus.Valid || len(respBody) == 0 {
+				return nil, ErrIdempotencyKeyConflict
+			}
+			return &model.IdempotentBookingResult{
+				Replayed:       true,
+				ResponseStatus: int(respStatus.Int64),
+				ResponseBody:   json.RawMessage(respBody),
+			}, nil
+		}
+
+		// Jika key sudah kedaluwarsa (expires_at < NOW()): perbarui baris terkunci secara in-place
+		resetExpiredQuery := `
+			UPDATE idempotency_keys
+			SET request_hash = $1,
+			    response_status = NULL,
+			    response_body = NULL,
+			    created_at = NOW(),
+			    expires_at = NOW() + ($2 * INTERVAL '1 second')
+			WHERE id = $3
+		`
+		if _, err := tx.ExecContext(ctx, resetExpiredQuery, idem.RequestHash, ttlSeconds, existingID); err != nil {
+			return nil, err
+		}
+		idemID = existingID
+		break
+	}
+
+	if idemID == 0 {
+		return nil, ErrIdempotencyKeyConflict
+	}
+
+	// 2. Buat booking + initial log dalam transaksi yang sama
+	if err := createBookingInTx(ctx, tx, booking, initialLog); err != nil {
+		return nil, err
+	}
+
+	// 3. Bangun response JSONB yang netral terhadap Fiber
+	var responseStatus int
+	var responseBody []byte
+	if buildResponse != nil {
+		responseStatus, responseBody, err = buildResponse(booking)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		responseStatus = 201
+		responseBody, err = json.Marshal(model.APIResponseEnvelope{
+			Success: true,
+			Message: "Reservasi berhasil diajukan",
+			Data:    booking,
+			Errors:  nil,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. Simpan response_status & response_body sebelum COMMIT
+	saveResponseQuery := `
+		UPDATE idempotency_keys
+		SET response_status = $1,
+		    response_body = $2::jsonb
+		WHERE id = $3
+	`
+	if _, err := tx.ExecContext(ctx, saveResponseQuery, responseStatus, string(responseBody), idemID); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return &model.IdempotentBookingResult{
+		Booking:        booking,
+		Replayed:       false,
+		ResponseStatus: responseStatus,
+		ResponseBody:   json.RawMessage(responseBody),
+	}, nil
 }
 
 // GetByID mengambil satu data booking berdasarkan ID.

@@ -42,7 +42,7 @@ func run() error {
 		AppName: cfg.App.Name,
 	})
 
-	route.RegisterRoutes(app, roomService, bookingService)
+	route.RegisterRoutes(app, userRepo, roomService, bookingService)
 
 	addr := fmt.Sprintf(":%d", cfg.App.Port)
 	if err := app.Listen(addr); err != nil {

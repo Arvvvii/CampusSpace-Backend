@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CampusSpace Backend API",
-    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete), dan Modul Bookings sesuai docs/API_SPEC.md. Catatan: endpoint mutasi Booking (POST /bookings/ & PATCH /bookings/:id/status) memerlukan PR database & repository Marsha (migrations/002-004, users.is_active, bookings.updated_at, approver_rooms) agar berjalan penuh end-to-end. Fitur Idempotency-Key dan Auth/JWT belum diimplementasikan.",
+    "description": "Koleksi Postman resmi untuk pengujian endpoint CampusSpace Backend (Go + Fiber v2 + PostgreSQL). Mencakup Health Check, Rooms CRUD (soft delete, khusus admin via X-User-ID: 3), Modul Bookings lengkap (migrations/001-005, middleware Authenticate + AuthorizeRoles, RBAC, approver_rooms, overlap/status transition), dan Idempotency-Key pada POST /bookings/.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -63,6 +63,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "3"
               }
             ],
             "body": {
@@ -84,6 +88,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "3"
               }
             ],
             "body": {
@@ -98,10 +106,61 @@
           }
         },
         {
+          "name": "No Auth Create Room - 401 Unauthorized (POST /rooms/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"LAB-KOM-99\",\n  \"name\": \"Ruangan Tanpa Auth\",\n  \"building\": \"Gedung Teknik\",\n  \"capacity\": 30\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/rooms/",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", ""]
+            }
+          }
+        },
+        {
+          "name": "Student Attempt Create Room - 403 Forbidden (POST /rooms/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"LAB-KOM-99\",\n  \"name\": \"Student Coba Buat Ruangan\",\n  \"building\": \"Gedung Teknik\",\n  \"capacity\": 30\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/rooms/",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms", ""]
+            }
+          }
+        },
+        {
           "name": "Soft Delete Room (DELETE /rooms/1)",
           "request": {
             "method": "DELETE",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "3"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/rooms/1",
               "host": ["{{baseUrl}}"],
@@ -139,11 +198,102 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
               }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Praktikum Pemrograman Backend\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Idempotency Replay Same Key & Payload - 201 Created (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Praktikum Pemrograman Backend\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Idempotency Payload Mismatch - 409 Conflict (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-001"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Payload Berbeda Dengan Key Sama\",\n  \"start_time\": \"2026-11-25T09:00:00Z\",\n  \"end_time\": \"2026-11-25T11:00:00Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/bookings/",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", ""]
+            }
+          }
+        },
+        {
+          "name": "Missing Idempotency-Key Header - 400 Bad Request (POST /bookings/)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": 1,\n  \"room_id\": 1,\n  \"purpose\": \"Tanpa Header Idempotency-Key\",\n  \"start_time\": \"2026-11-25T13:00:00Z\",\n  \"end_time\": \"2026-11-25T15:00:00Z\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/bookings/",
@@ -160,6 +310,14 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-overlap-001"
               }
             ],
             "body": {
@@ -181,6 +339,14 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "demo-booking-002"
               }
             ],
             "body": {
@@ -198,7 +364,12 @@
           "name": "Get All Bookings (GET /bookings/)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/",
               "host": ["{{baseUrl}}"],
@@ -210,7 +381,12 @@
           "name": "Filter Bookings by User (GET /bookings/?user_id=1)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/?user_id=1",
               "host": ["{{baseUrl}}"],
@@ -225,7 +401,12 @@
           "name": "Filter Bookings by Room (GET /bookings/?room_id=1)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/?room_id=1",
               "host": ["{{baseUrl}}"],
@@ -240,7 +421,12 @@
           "name": "Invalid Filter Query - 400 Bad Request (GET /bookings/?user_id=abc)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/?user_id=abc",
               "host": ["{{baseUrl}}"],
@@ -255,7 +441,12 @@
           "name": "Get Booking Detail (GET /bookings/1)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/1",
               "host": ["{{baseUrl}}"],
@@ -267,7 +458,12 @@
           "name": "Get Booking Logs (GET /bookings/1/logs)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/1/logs",
               "host": ["{{baseUrl}}"],
@@ -279,7 +475,12 @@
           "name": "Get Unknown Booking Logs - 404 Not Found (GET /bookings/999999/logs)",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "1"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/bookings/999999/logs",
               "host": ["{{baseUrl}}"],
@@ -300,6 +501,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "3"
               }
             ],
             "body": {
@@ -321,6 +526,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
               }
             ],
             "body": {
@@ -342,6 +551,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "2"
               }
             ],
             "body": {
@@ -363,6 +576,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "1"
               }
             ],
             "body": {
@@ -384,6 +601,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "2"
               }
             ],
             "body": {
@@ -405,6 +626,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "2"
               }
             ],
             "body": {

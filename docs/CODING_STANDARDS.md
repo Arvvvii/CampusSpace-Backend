@@ -87,14 +87,16 @@ Tanggung jawab & aturan repository:
 ## 5. Route, Middleware, dan Batas Layer
 
 - Route Fiber berada di `route/` dengan pembagian:
-  - `route/route.go` (`RegisterRoutes`): satu pintu pendaftaran middleware dasar, health check `GET /`, serta pemanggilan `RegisterRoomRoutes` dan `RegisterBookingRoutes`.
-  - `route/room.go`: endpoint khusus Rooms.
-  - `route/booking.go`: endpoint khusus Bookings.
-  - Jangan menggabungkan seluruh implementasi endpoint ke satu file.
-- `main.go` cukup merakit dependency (`config`, `database`, `repository`, `service`) lalu memanggil `route.RegisterRoutes(app, roomService, bookingService)`.
-- Middleware aplikasi dasar non-JWT (`Recover`, `RequestID`, `Logger`) berada di `middleware/middleware.go`, terpisah dari middleware autentikasi/otorisasi berbasis JWT/session yang masih *future scope*.
+  - `route/route.go` (`RegisterRoutes`): satu-satunya pintu pendaftaran seluruh endpoint (`GET /`, `/rooms/*`, `/bookings/*`) beserta pemasangan middleware aplikasi, autentikasi, dan otorisasi role.
+  - `route/room.go`: implementasi fungsi HTTP khusus Rooms (`RoomRoute`).
+  - `route/booking.go`: implementasi fungsi HTTP khusus Bookings (`BookingRoute`).
+  - Jangan menggabungkan seluruh implementasi fungsi ke satu file raksasa, dan jangan mendaftarkan URL di luar `route/route.go`.
+- `main.go` cukup merakit dependency (`config`, `database`, `repository`, `service`) lalu memanggil `route.RegisterRoutes(app, userRepo, roomService, bookingService)`.
+- Middleware aplikasi berada di `middleware/`:
+  - `middleware/middleware.go`: `Recover`, `RequestID`, `Logger`.
+  - `middleware/auth.go`: autentikasi `Authenticate` (header `X-User-ID` ke PostgreSQL) dan otorisasi RBAC `AuthorizeRoles`. *(Login/JWT kriptografis tetap future scope).*
 - Jangan memindahkan business rules atau query SQL ke route.
-- Jangan menambahkan folder/layer `controller`, `handler`, `usecase`, atau `delivery`. *(Catatan audit: penamaan internal struct `RoomHandler`/`BookingHandler` pada implementasi existing sebaiknya tidak dijadikan pola baru dan dapat dirapikan bila tim sepakat).*
+- Jangan menambahkan folder/layer maupun penamaan `controller`, `handler`, `usecase`, atau `delivery` (gunakan `RoomRoute` dan `BookingRoute`).
 - Repository dan business rules tidak boleh bergantung pada Fiber context.
 
 ## 6. Standard JSON response envelope
@@ -144,9 +146,9 @@ Pemetaan status:
 
 ## 9. Struktur Testing dan Pemeriksaan Kualitas
 
-### Struktur Testing Aktual & Target
-- **Integration tests (`tests/integration/repository/`):** Sudah dipindahkan ke `tests/integration/repository/` (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) dengan build tag `//go:build integration`, `package repository_test`, dan pengaman `openSafeTestDB` yang memaksa database uji `campus_space_test` (memverifikasi `SELECT current_database()`).
-- **Unit tests (`app/service/` → target `tests/unit/service/`):** Saat ini masih berada di `app/service/room_service_test.go` dan `app/service/booking_service_test.go` (`package service`, murni Go dengan mock repository, tanpa PostgreSQL). Folder `tests/unit/service/` sudah disiapkan sebagai lokasi target migrasi unit test oleh Robithoh.
+### Struktur Testing Aktual
+- **Integration tests (`tests/integration/repository/`):** Berada di `tests/integration/repository/` (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) dengan build tag `//go:build integration`, `package repository_test`, dan pengaman `openSafeTestDB` yang memaksa database uji `campus_space_test` (memverifikasi `SELECT current_database()`).
+- **Unit tests (`tests/unit/`):** Berada di `tests/unit/service/` (`room_service_test.go`, `booking_service_test.go`, `idempotency_service_test.go`) dan `tests/unit/middleware/` (`auth_middleware_test.go`) — murni Go dengan mock/stub repository, tanpa PostgreSQL.
 
 ### Perintah Pemeriksaan
 

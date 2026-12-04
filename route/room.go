@@ -9,58 +9,29 @@ import (
 	"github.com/Arvvvii/CampusSpace-Backend/app/model"
 	"github.com/Arvvvii/CampusSpace-Backend/app/repository"
 	"github.com/Arvvvii/CampusSpace-Backend/app/service"
+	"github.com/Arvvvii/CampusSpace-Backend/helper"
 )
 
-// responseEnvelope adalah struktur respon standar sesuai CODING_STANDARDS.md.
-type responseEnvelope struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-	Data    any    `json:"data"`
-	Errors  any    `json:"errors"`
-}
-
 func jsonSuccess(c *fiber.Ctx, status int, message string, data any) error {
-	return c.Status(status).JSON(responseEnvelope{
-		Success: true,
-		Message: message,
-		Data:    data,
-		Errors:  nil,
-	})
+	return helper.Success(c, status, message, data)
 }
 
 func jsonError(c *fiber.Ctx, status int, message string, errDetail any) error {
-	return c.Status(status).JSON(responseEnvelope{
-		Success: false,
-		Message: message,
-		Data:    nil,
-		Errors:  errDetail,
-	})
+	return helper.Error(c, status, message, errDetail)
 }
 
-// RoomHandler menangani permintaan HTTP terkait entitas ruangan.
-type RoomHandler struct {
+// RoomRoute menangani permintaan HTTP terkait entitas ruangan.
+type RoomRoute struct {
 	service service.RoomService
 }
 
-// NewRoomHandler membuat instance RoomHandler baru.
-func NewRoomHandler(svc service.RoomService) *RoomHandler {
-	return &RoomHandler{service: svc}
-}
-
-// RegisterRoomRoutes mendaftarkan endpoint ruangan pada router Fiber.
-func RegisterRoomRoutes(router fiber.Router, svc service.RoomService) {
-	h := NewRoomHandler(svc)
-	rooms := router.Group("/rooms")
-
-	rooms.Get("/", h.GetAllRooms)
-	rooms.Get("/:id", h.GetRoomByID)
-	rooms.Post("/", h.CreateRoom)
-	rooms.Put("/:id", h.UpdateRoom)
-	rooms.Delete("/:id", h.DeactivateRoom)
+// NewRoomRoute membuat instance RoomRoute baru.
+func NewRoomRoute(svc service.RoomService) *RoomRoute {
+	return &RoomRoute{service: svc}
 }
 
 // GetAllRooms mengambil daftar seluruh ruangan (GET /rooms).
-func (h *RoomHandler) GetAllRooms(c *fiber.Ctx) error {
+func (h *RoomRoute) GetAllRooms(c *fiber.Ctx) error {
 	rooms, err := h.service.GetAllRooms(c.Context())
 	if err != nil {
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal mengambil daftar ruangan", nil)
@@ -70,7 +41,7 @@ func (h *RoomHandler) GetAllRooms(c *fiber.Ctx) error {
 }
 
 // GetRoomByID mengambil satu ruangan berdasarkan ID (GET /rooms/:id).
-func (h *RoomHandler) GetRoomByID(c *fiber.Ctx) error {
+func (h *RoomRoute) GetRoomByID(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {
@@ -89,7 +60,7 @@ func (h *RoomHandler) GetRoomByID(c *fiber.Ctx) error {
 }
 
 // CreateRoom menambahkan ruangan baru (POST /rooms).
-func (h *RoomHandler) CreateRoom(c *fiber.Ctx) error {
+func (h *RoomRoute) CreateRoom(c *fiber.Ctx) error {
 	var req model.CreateRoomRequest
 	if err := c.BodyParser(&req); err != nil {
 		return jsonError(c, fiber.StatusBadRequest, "Format JSON tidak valid", nil)
@@ -114,7 +85,7 @@ func (h *RoomHandler) CreateRoom(c *fiber.Ctx) error {
 }
 
 // UpdateRoom memperbarui data ruangan (PUT /rooms/:id).
-func (h *RoomHandler) UpdateRoom(c *fiber.Ctx) error {
+func (h *RoomRoute) UpdateRoom(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {
@@ -148,7 +119,7 @@ func (h *RoomHandler) UpdateRoom(c *fiber.Ctx) error {
 }
 
 // DeactivateRoom menonaktifkan ruangan / soft delete (DELETE /rooms/:id).
-func (h *RoomHandler) DeactivateRoom(c *fiber.Ctx) error {
+func (h *RoomRoute) DeactivateRoom(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {

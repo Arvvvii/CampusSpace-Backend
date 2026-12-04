@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -52,6 +55,12 @@ var (
 
 	// ErrApproverNotAssigned menandakan approver tidak ditugaskan untuk mengelola ruangan tersebut.
 	ErrApproverNotAssigned = errors.New("approver is not assigned to this room")
+
+	// ErrIdempotencyKeyRequired menandakan header Idempotency-Key tidak dikirim atau kosong.
+	ErrIdempotencyKeyRequired = errors.New("idempotency key is required")
+
+	// ErrIdempotencyKeyTooLong menandakan panjang Idempotency-Key melebihi batas 128 karakter.
+	ErrIdempotencyKeyTooLong = errors.New("idempotency key must not exceed 128 characters")
 )
 
 // approverRoomChecker memungkinkan pengecekan IsApproverAssigned tanpa memodifikasi kontrak repository di branch paralel.
@@ -62,6 +71,7 @@ type approverRoomChecker interface {
 // BookingService mendefinisikan kontrak logika bisnis reservasi ruangan.
 type BookingService interface {
 	CreateBooking(ctx context.Context, req *model.CreateBookingRequest) (*model.Booking, error)
+	CreateBookingWithIdempotency(ctx context.Context, req *model.CreateBookingRequest, idempotencyKey string) (*model.IdempotentBookingResult, error)
 	GetBookingByID(ctx context.Context, id int64) (*model.Booking, error)
 	GetAllBookings(ctx context.Context) ([]model.Booking, error)
 	GetBookingsByUserID(ctx context.Context, userID int64) ([]model.Booking, error)
@@ -167,6 +177,112 @@ func (s *bookingService) CreateBooking(ctx context.Context, req *model.CreateBoo
 	}
 
 	return booking, nil
+}
+
+// normalizedCreateBookingPayload memastikan urutan field JSON deterministik sebelum di-hash SHA-256.
+type normalizedCreateBookingPayload struct {
+	UserID    int64  `json:"user_id"`
+	RoomID    int64  `json:"room_id"`
+	Purpose   string `json:"purpose"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+}
+
+func computeCreateBookingHash(req *model.CreateBookingRequest) (string, error) {
+	normalized := normalizedCreateBookingPayload{
+		UserID:    req.UserID,
+		RoomID:    req.RoomID,
+		Purpose:   strings.TrimSpace(req.Purpose),
+		StartTime: req.StartTime.UTC().Format(time.RFC3339),
+		EndTime:   req.EndTime.UTC().Format(time.RFC3339),
+	}
+
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *bookingService) CreateBookingWithIdempotency(
+	ctx context.Context,
+	req *model.CreateBookingRequest,
+	idempotencyKey string,
+) (*model.IdempotentBookingResult, error) {
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" {
+		return nil, ErrIdempotencyKeyRequired
+	}
+	if len(key) > 128 {
+		return nil, ErrIdempotencyKeyTooLong
+	}
+
+	if err := validateCreateBooking(req); err != nil {
+		return nil, err
+	}
+
+	user, err := s.userRepo.GetByID(ctx, req.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if !user.IsActive {
+		return nil, ErrUserInactive
+	}
+	if user.Role != "student" {
+		return nil, ErrForbiddenRole
+	}
+
+	room, err := s.roomRepo.GetByID(ctx, req.RoomID)
+	if err != nil {
+		return nil, err
+	}
+	if !room.IsActive {
+		return nil, repository.ErrRoomNotActive
+	}
+
+	requestHash, err := computeCreateBookingHash(req)
+	if err != nil {
+		return nil, err
+	}
+
+	booking := &model.Booking{
+		UserID:    req.UserID,
+		RoomID:    req.RoomID,
+		Purpose:   strings.TrimSpace(req.Purpose),
+		StartTime: req.StartTime,
+		EndTime:   req.EndTime,
+		Status:    "pending",
+	}
+
+	initialLog := &model.BookingLog{
+		ActorID:  req.UserID,
+		ToStatus: "pending",
+		Note:     nil,
+	}
+
+	idemInput := &model.IdempotencyInput{
+		Key:         key,
+		Endpoint:    "POST /bookings/",
+		RequestHash: requestHash,
+		TTL:         24 * time.Hour,
+	}
+
+	buildResponse := func(created *model.Booking) (int, []byte, error) {
+		body, marshalErr := json.Marshal(model.APIResponseEnvelope{
+			Success: true,
+			Message: "Reservasi berhasil diajukan",
+			Data:    created,
+			Errors:  nil,
+		})
+		if marshalErr != nil {
+			return 0, nil, marshalErr
+		}
+		return 201, body, nil
+	}
+
+	return s.bookingRepo.CreateWithLockAndIdempotency(ctx, booking, initialLog, idemInput, buildResponse)
 }
 
 func (s *bookingService) GetBookingByID(ctx context.Context, id int64) (*model.Booking, error) {
