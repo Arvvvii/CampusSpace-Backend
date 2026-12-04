@@ -32,10 +32,10 @@ Dokumen ini adalah **single source of truth** bagi **Arvi, Marsha, dan Robithoh*
 | Model, Service, Route, & Unit Test Booking (Robithoh — PR #23 `c5f6e18`, PR #30 `f9e33e0`) | **Sudah terintegrasi di `main`** | `User.IsActive`, `Booking.UpdatedAt`, `ApproverRoom`, RBAC + zero-time + availability guards di `booking_service.go`, strict filter & error mapping di `route/booking.go`, serta unit test di `tests/unit/service/`. |
 | Wiring Booking di `main.go` & Postman Collection (Arvi — PR #24 `bf21cb0`) | **Sudah terintegrasi di `main`** | `main.go` me-wire `UserRepository`, `BookingRepository`, `BookingService`, dan `RegisterRoutes`; `docs/CampusSpace_Postman_Collection.json` sudah terverifikasi live end-to-end. |
 | Migration `002`–`004`, Repository Booking/User, & Pengaman Test DB (Marsha — PR #26 `56a099e`) | **Sudah terintegrasi di `main`** | `migrations/002` (`is_active`), `003` (`updated_at` + composite index), `004` (`approver_rooms`), `UserRepository`, `BookingRepository` (`IsApproverAssigned`, locking, error mapping), dan `openSafeTestDB` (`campus_space_test`) sudah lulus integration test penuh. |
-| Satu pintu registrasi `route/route.go` & `middleware/middleware.go` dasar non-JWT (Arvi — PR #29 `85b77a9`) | **Sudah terintegrasi di `main`** | `route/route.go` (`RegisterRoutes`) memasang middleware dasar (`Recover`, `RequestID`, `Logger`) serta mendaftarkan `GET /`, `route/room.go`, dan `route/booking.go`; `main.go` disederhanakan. *(Auth JWT tetap future scope).* |
-| Struktur folder testing `tests/unit/` & `tests/integration/` (Arvi — PR #28 `3750e38`, Robithoh — PR #30 `f9e33e0`) | **Sudah terintegrasi di `main`** | Integration test di `tests/integration/repository/` (`campus_space_test`) dan unit test di `tests/unit/service/` (`package service_test`); keduanya sudah diverifikasi lulus. |
-| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | **Rancangan target (belum masuk implementasi aktif)** | Dikerjakan setelah verifikasi Booking, `route/route.go`, dan kesepakatan kontrak Idempotency selesai. |
-| Autentikasi/JWT, middleware auth berbasis token, API manajemen user/approver, Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker | **Future scope (di luar target saat ini)** | Jangan dikerjakan dan jangan menambahkan dependency terkait (`jwt/v5`, `x/crypto`, Redis, Asynq) tanpa persetujuan. |
+| Satu pintu registrasi `route/route.go` & middleware aplikasi + auth/RBAC (`middleware/middleware.go`, `middleware/auth.go`) | **Sudah diimplementasikan** | `route/route.go` (`RegisterRoutes`) menjadi satu-satunya tempat registrasi seluruh URL & pemasangan middleware (`Recover`, `RequestID`, `Logger`, `Authenticate` via `X-User-ID`, `AuthorizeRoles`); struct route dirapikan menjadi `RoomRoute` & `BookingRoute` (bebas istilah `Handler`). |
+| Struktur folder testing `tests/unit/` & `tests/integration/` (PR #28 `3750e38`, PR #30 `f9e33e0`) | **Sudah terintegrasi di `main`** | Integration test di `tests/integration/repository/` (`campus_space_test`, termasuk `idempotency_repository_test.go`) dan unit test di `tests/unit/service/` & `tests/unit/middleware/`; seluruh unit test sudah dijalankan & lulus. |
+| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | **Sudah diimplementasikan** | `005_create_idempotency_keys_table.sql`, `app/model/idempotency.go`, `CreateWithLockAndIdempotency`, `CreateBookingWithIdempotency` (SHA-256 deterministik, TTL 24 jam), wajib header di `POST /bookings/`, serta unit & integration test telah selesai dibuat. *(Pastikan migration `005` & integration test dijalankan terhadap `campus_space_test` sebelum merge PR akhir).* |
+| Registrasi/Login JWT, API manajemen user/approver, Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker | **Future scope (di luar target saat ini)** | Jangan dikerjakan dan jangan menambahkan dependency terkait (`jwt/v5`, `x/crypto`, Redis, Asynq) tanpa persetujuan. |
 
 ---
 
@@ -128,12 +128,12 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 
 ### E. Kontrak Dependency, Route/Middleware, & Rencana Migrasi Struktur Test
 - **Persetujuan Dependency:** Dilarang menambah dependency ke `go.mod` tanpa persetujuan Arvi. **Jangan** memulihkan `github.com/golang-jwt/jwt/v5` atau `golang.org/x/crypto` dari `stash@{0}` karena autentikasi/JWT masih *future scope*.
-- **Route & Middleware (Sudah Terintegrasi di `main` — PR #29):**
-  - `route/route.go` (`RegisterRoutes`) menjadi satu pintu registrasi seluruh endpoint (`GET /`, `/rooms/*`, `/bookings/*`) dan pemasangan middleware dasar, memanggil `route/room.go` dan `route/booking.go` yang tetap terpisah.
-  - `middleware/middleware.go` memisahkan middleware dasar aplikasi non-JWT (`Recover`, `RequestID`, `Logger`) dari middleware autentikasi/otorisasi JWT (*future scope*).
-- **Struktur Test (`tests/unit/` & `tests/integration/` — Sudah Terintegrasi di `main`):**
-  - **Integration tests (`tests/integration/repository/` — PR #28):** Seluruh integration test repository (`booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `test_helper_test.go`) berada di `tests/integration/repository/` dengan `//go:build integration`, `package repository_test`, dan `openSafeTestDB` → `campus_space_test`. Command: `$env:TEST_DB_NAME="campus_space_test"; go test -tags=integration -count=1 -v ./tests/integration/repository`.
-  - **Unit tests (`tests/unit/service/` — PR #30):** Seluruh unit test service (`room_service_test.go`, `booking_service_test.go`) berada di `tests/unit/service/` dengan `package service_test`. Command: `go test -count=1 -v ./tests/unit/...`.
+- **Route & Middleware (Sudah Diimplementasikan):**
+  - `route/route.go` (`RegisterRoutes`) menjadi satu-satunya pintu registrasi seluruh endpoint (`GET /`, `/rooms/*`, `/bookings/*`) dan pemasangan middleware, memanggil `RoomRoute` (`route/room.go`) dan `BookingRoute` (`route/booking.go`).
+  - `middleware/middleware.go` menyediakan middleware dasar (`Recover`, `RequestID`, `Logger`), sedangkan `middleware/auth.go` menyediakan `Authenticate` (header `X-User-ID` ke PostgreSQL) dan `AuthorizeRoles` (RBAC). *(Login/JWT kriptografis tetap future scope).*
+- **Struktur Test (`tests/unit/` & `tests/integration/`):**
+  - **Integration tests (`tests/integration/repository/`):** Mencakup `booking_repository_test.go`, `room_repository_test.go`, `user_repository_test.go`, `idempotency_repository_test.go`, dan `test_helper_test.go` (`//go:build integration`, `package repository_test`, `openSafeTestDB` → `campus_space_test`). Command: `$env:TEST_DB_NAME="campus_space_test"; go test -tags=integration -count=1 -v ./tests/integration/repository`.
+  - **Unit tests (`tests/unit/`):** Mencakup `tests/unit/service/` (`room_service_test.go`, `booking_service_test.go`, `idempotency_service_test.go`) dan `tests/unit/middleware/` (`auth_middleware_test.go`). Command: `go test -count=1 -v ./tests/unit/...`.
 
 ---
 
@@ -187,7 +187,7 @@ Marsha dan Robithoh **dapat bekerja paralel sekarang** dengan berpegang pada kon
 - [x] **2.** Wiring Booking di `main.go` & pembuatan `docs/CampusSpace_Postman_Collection.json` (PR #24 `bf21cb0`), serta review & merge PR #23 Robithoh dan PR #26 Marsha ke `main`.
 - [x] **3.** Migrasi integration test ke `tests/integration/repository/` (PR #28 `3750e38`) dan implementasi satu pintu registrasi `route/route.go` + middleware dasar non-JWT `middleware/middleware.go` (PR #29 `85b77a9`), serta merge PR #30 Robithoh (`tests/unit/service/`).
 - [x] **4.** Jalankan verifikasi gabungan penuh (`go build ./...`, `go vet ./...`, unit test `./tests/unit/...`, integration test `./tests/integration/repository` pada `campus_space_test`, dan uji live Postman 23 request end-to-end).
-- [ ] **5. (Fase berikutnya):** Koordinasikan kesepakatan kontrak `Idempotency-Key` (`migrations/005`) bersama Marsha & Robithoh.
+- [x] **5. (Finalisasi di `dev/arvi`):** Implementasi penuh `Idempotency-Key` (`migrations/005`, `app/model/idempotency.go`, repository, service, route, unit & integration test), middleware autentikasi `X-User-ID` & otorisasi `AuthorizeRoles` (`middleware/auth.go`), penyatuan penuh registrasi URL di `route/route.go` (`RoomRoute` & `BookingRoute`), diagram ERD di `README.md`, dan sinkronisasi seluruh dokumentasi. *(Tinggal jalankan migration `005` & integration test di `campus_space_test` lalu merge PR akhir ke `main`).*
 
 ---
 

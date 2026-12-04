@@ -3,6 +3,7 @@ package route
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -12,27 +13,14 @@ import (
 	"github.com/Arvvvii/CampusSpace-Backend/app/service"
 )
 
-// BookingHandler menangani permintaan HTTP terkait reservasi ruangan.
-type BookingHandler struct {
+// BookingRoute menangani permintaan HTTP terkait reservasi ruangan.
+type BookingRoute struct {
 	service service.BookingService
 }
 
-// NewBookingHandler membuat instance BookingHandler baru.
-func NewBookingHandler(svc service.BookingService) *BookingHandler {
-	return &BookingHandler{service: svc}
-}
-
-// RegisterBookingRoutes mendaftarkan endpoint booking pada router Fiber.
-func RegisterBookingRoutes(router fiber.Router, svc service.BookingService) {
-	h := NewBookingHandler(svc)
-	bookings := router.Group("/bookings")
-
-	bookings.Get("/availability", h.CheckAvailability)
-	bookings.Get("/", h.GetAllBookings)
-	bookings.Get("/:id", h.GetBookingByID)
-	bookings.Get("/:id/logs", h.GetBookingLogs)
-	bookings.Post("/", h.CreateBooking)
-	bookings.Patch("/:id/status", h.UpdateBookingStatus)
+// NewBookingRoute membuat instance BookingRoute baru.
+func NewBookingRoute(svc service.BookingService) *BookingRoute {
+	return &BookingRoute{service: svc}
 }
 
 // resolveActorID membaca identitas aktor dari request context (Locals) bila tersedia.
@@ -53,8 +41,16 @@ func resolveActorID(c *fiber.Ctx, bodyID int64) int64 {
 	return bodyID
 }
 
-// CreateBooking menangani pengajuan reservasi baru (POST /bookings).
-func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
+// CreateBooking menangani pengajuan reservasi baru (POST /bookings) dengan header wajib Idempotency-Key.
+func (h *BookingRoute) CreateBooking(c *fiber.Ctx) error {
+	idempotencyKey := strings.TrimSpace(c.Get("Idempotency-Key"))
+	if idempotencyKey == "" {
+		return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key wajib diisi", nil)
+	}
+	if len(idempotencyKey) > 128 {
+		return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key maksimal 128 karakter", nil)
+	}
+
 	var req model.CreateBookingRequest
 	if err := c.BodyParser(&req); err != nil {
 		return jsonError(c, fiber.StatusBadRequest, "Format JSON tidak valid", nil)
@@ -62,8 +58,12 @@ func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 
 	req.UserID = resolveActorID(c, req.UserID)
 
-	booking, err := h.service.CreateBooking(c.Context(), &req)
+	result, err := h.service.CreateBookingWithIdempotency(c.Context(), &req, idempotencyKey)
 	if err != nil {
+		if errors.Is(err, service.ErrIdempotencyKeyRequired) ||
+			errors.Is(err, service.ErrIdempotencyKeyTooLong) {
+			return jsonError(c, fiber.StatusBadRequest, "Header Idempotency-Key tidak valid", err.Error())
+		}
 		if errors.Is(err, service.ErrInvalidUserID) ||
 			errors.Is(err, service.ErrInvalidRoomID) ||
 			errors.Is(err, service.ErrPurposeRequired) ||
@@ -85,17 +85,25 @@ func (h *BookingHandler) CreateBooking(c *fiber.Ctx) error {
 		if errors.Is(err, repository.ErrRoomNotActive) {
 			return jsonError(c, fiber.StatusConflict, "Ruangan berstatus nonaktif dan tidak dapat dipesan", nil)
 		}
+		if errors.Is(err, repository.ErrIdempotencyKeyConflict) {
+			return jsonError(c, fiber.StatusConflict, "Idempotency-Key sudah digunakan dengan payload yang berbeda", nil)
+		}
 		if errors.Is(err, repository.ErrBookingConflict) {
 			return jsonError(c, fiber.StatusConflict, "Jadwal reservasi bertabrakan dengan reservasi lain", nil)
 		}
 		return jsonError(c, fiber.StatusInternalServerError, "Gagal membuat reservasi", nil)
 	}
 
-	return jsonSuccess(c, fiber.StatusCreated, "Reservasi berhasil diajukan", booking)
+	if result.Replayed {
+		c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)
+		return c.Status(result.ResponseStatus).Send(result.ResponseBody)
+	}
+
+	return jsonSuccess(c, fiber.StatusCreated, "Reservasi berhasil diajukan", result.Booking)
 }
 
 // CheckAvailability memeriksa apakah ruangan tersedia pada rentang waktu tertentu (GET /bookings/availability).
-func (h *BookingHandler) CheckAvailability(c *fiber.Ctx) error {
+func (h *BookingRoute) CheckAvailability(c *fiber.Ctx) error {
 	roomIDStr := c.Query("room_id")
 	startStr := c.Query("start_time")
 	endStr := c.Query("end_time")
@@ -143,7 +151,7 @@ func (h *BookingHandler) CheckAvailability(c *fiber.Ctx) error {
 }
 
 // GetAllBookings mengambil daftar booking dengan filter opsional tunggal (?user_id=1 atau ?room_id=2).
-func (h *BookingHandler) GetAllBookings(c *fiber.Ctx) error {
+func (h *BookingRoute) GetAllBookings(c *fiber.Ctx) error {
 	queryArgs := c.Request().URI().QueryArgs()
 	hasUserID := queryArgs.Has("user_id")
 	hasRoomID := queryArgs.Has("room_id")
@@ -187,7 +195,7 @@ func (h *BookingHandler) GetAllBookings(c *fiber.Ctx) error {
 }
 
 // GetBookingByID mengambil detail satu booking berdasarkan ID (GET /bookings/:id).
-func (h *BookingHandler) GetBookingByID(c *fiber.Ctx) error {
+func (h *BookingRoute) GetBookingByID(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {
@@ -206,7 +214,7 @@ func (h *BookingHandler) GetBookingByID(c *fiber.Ctx) error {
 }
 
 // UpdateBookingStatus memperbarui status reservasi (PATCH /bookings/:id/status).
-func (h *BookingHandler) UpdateBookingStatus(c *fiber.Ctx) error {
+func (h *BookingRoute) UpdateBookingStatus(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {
@@ -250,7 +258,7 @@ func (h *BookingHandler) UpdateBookingStatus(c *fiber.Ctx) error {
 }
 
 // GetBookingLogs mengambil riwayat kronologis audit log status reservasi (GET /bookings/:id/logs).
-func (h *BookingHandler) GetBookingLogs(c *fiber.Ctx) error {
+func (h *BookingRoute) GetBookingLogs(c *fiber.Ctx) error {
 	idParam := c.Params("id")
 	id, err := strconv.ParseInt(idParam, 10, 64)
 	if err != nil || id <= 0 {

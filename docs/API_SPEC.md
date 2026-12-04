@@ -5,12 +5,11 @@ API_SPEC.md — Spesifikasi REST API CampusSpace
 
 - Base URL pengembangan: `http://localhost:3000`
 - Content-Type request/response: `application/json`
-- Status ruang lingkup endpoint saat ini (`main` `56a099e`):
-  - **Terintegrasi di `main`:** Health check (`GET /`), CRUD `rooms` (`/rooms/*`), dan modul `bookings` (`/bookings/*` — PR #23 Robithoh, PR #24 wiring `main.go` & Postman Arvi, PR #26 `migrations/002`–`004` & repository Marsha). *Catatan verifikasi: pengujian gabungan penuh (integration test `campus_space_test` & live Postman pasca-PR #26) perlu dijalankan untuk verifikasi akhir.*
-  - **Target Arsitektur Berikutnya (Belum Diimplementasikan di Kode):** Pintu tunggal registrasi endpoint & pemasangan middleware dasar pada `route/route.go` serta middleware dasar aplikasi di `middleware/`.
-  - **Prioritas Finalisasi Fungsional Berikutnya (Rancangan Target — Belum Dikerjakan Sekarang):** `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, `migrations/005`).
-  - **Future Scope (Di Luar Target Saat Ini):** Registrasi/login, JWT/session, authentication & authorization middleware berbasis token (`middleware/`), API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
-- **Postman Collection:** [docs/CampusSpace_Postman_Collection.json](CampusSpace_Postman_Collection.json) sudah tersedia di `main` (PR #24) mencakup Health, Rooms, dan Bookings. *(Catatan: deskripsi internal pada file JSON tersebut masih menyebut menunggu PR Marsha dan perlu diselaraskan saat verifikasi live pasca-PR #26).*
+- Status ruang lingkup endpoint saat ini:
+  - **Sudah Diimplementasikan:** Health check (`GET /`), CRUD `rooms` (`/rooms/*`), modul `bookings` lengkap (`/bookings/*`, `migrations/001`–`005`), satu pintu registrasi `route/route.go`, middleware autentikasi `X-User-ID` & otorisasi role (`middleware/auth.go`), serta `Idempotency-Key` pada `POST /bookings/` (`idempotency_keys`, `migrations/005`).
+  - **Future Scope (Di Luar Target Saat Ini):** Endpoint registrasi/login berbasis JWT/token kriptografis, API manajemen user & penugasan approver, serta notifikasi asynchronous (Transactional Outbox, Outbox Relay, Redis, Asynq, Notification Worker).
+- **Header Autentikasi (`X-User-ID`):** Seluruh endpoint non-publik (`POST/PUT/DELETE /rooms/*`, `GET/POST/PATCH /bookings/*` kecuali `GET /bookings/availability`) mewajibkan header `X-User-ID: <id_user_aktif>`. Request tanpa header atau dengan user tidak dikenal mengembalikan `401 Unauthorized`; akun nonaktif atau role yang tidak sesuai mengembalikan `403 Forbidden`.
+- **Postman Collection:** [docs/CampusSpace_Postman_Collection.json](CampusSpace_Postman_Collection.json) mencakup seluruh skenario Health Check, Rooms CRUD (soft delete), Bookings, RBAC, `X-User-ID`, dan `Idempotency-Key`.
 
 Semua endpoint yang diimplementasikan harus menggunakan response envelope yang ditetapkan di `CODING_STANDARDS.md`:
 
@@ -177,19 +176,20 @@ Semua endpoint harus mengikuti envelope di `CODING_STANDARDS.md`.
 | HTTP status | Penggunaan                                                                                                 |
 | ----------- | ---------------------------------------------------------------------------------------------------------- |
 | 200         | Berhasil mengambil, memperbarui, atau menonaktifkan data                                                   |
-| 201         | Berhasil membuat data                                                                                      |
-| 400         | JSON, parameter path, atau query parameter tidak valid                                                     |
-| 403         | Pelanggaran hak akses bisnis (role tidak berwenang, user nonaktif, bukan pemilik/penanggung jawab ruangan) |
-| 404         | Data tidak ditemukan (`room`, `user`, `booking`)                                                     |
-| 409         | Unique conflict, konflik jadwal, ruangan nonaktif, atau transisi status booking ilegal                     |
+| 201         | Berhasil membuat data (termasuk replay `Idempotency-Key` yang valid)                                       |
+| 400         | JSON, parameter path, query parameter, atau header `Idempotency-Key` tidak valid                           |
+| 401         | Autentikasi gagal (header `X-User-ID` kosong, bukan angka positif, atau user tidak ditemukan)              |
+| 403         | Pelanggaran hak akses (role tidak berwenang di middleware/service, user nonaktif, bukan pemilik/approver)  |
+| 404         | Data tidak ditemukan (`room`, `user`, `booking`)                                                           |
+| 409         | Unique conflict, konflik jadwal, ruangan nonaktif, transisi status ilegal, atau `Idempotency-Key` mismatch |
 | 422         | Business validation gagal                                                                                  |
 | 500         | Kesalahan internal/database yang tidak terduga                                                             |
 
 Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, atau informasi sensitif dalam response error.
 
-## 5. Modul Bookings *(Terintegrasi di `main` — Perlu Verifikasi Live/E2E Pasca-PR #26)*
+## 5. Modul Bookings *(Implemented)*
 
-*Status: Seluruh layer Booking (`migrations/002`–`004`, model, `UserRepository`, `BookingRepository`, `BookingService`, `route/booking.go`, dan wiring `main.go`) sudah masuk ke `main` (`56a099e`) melalui PR #23, PR #24, dan PR #26, namun belum memiliki authentication/authorization middleware berbasis JWT/session. Field `user_id`/`actor_id` pada request body bersifat fallback pengujian sementara (atau melalui `c.Locals("user_id")`) dan tidak aman untuk penggunaan produksi.*
+*Status: Seluruh layer Booking (`migrations/002`–`005`, model, `UserRepository`, `BookingRepository`, `BookingService`, `route/booking.go`, `route/route.go`, `middleware/auth.go`, dan `Idempotency-Key`) sudah diimplementasikan. Identitas aktor diambil dari header `X-User-ID` oleh `middleware.Authenticate` dan disuntikkan ke `c.Locals("user_id")`.*
 
 ### 5.1 Daftar Endpoint Booking
 
@@ -239,21 +239,21 @@ Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, ata
        "end_time": "2026-11-20T11:00:00Z"
      }
      ```
-   - **Header Tambahan Rancangan Target (`Belum Diimplementasikan — Fase Berikutnya Setelah Booking`):**
-     - `Idempotency-Key`: string unik baru (misal UUID v4) per pengajuan baru. **Sebelum fitur idempotency diterapkan**, endpoint mengikuti perilaku aktual tanpa mewajibkan header ini. **Setelah fitur idempotency aktif**, header `Idempotency-Key` **WAJIB** dikirim pada `POST /bookings/`; request tanpa header ditolak dengan HTTP `400 Bad Request` dan response envelope standar. Rancangan lengkap tersedia di `docs/ARCHITECTURE.md` Bagian 5.3.
+   - **Header Wajib (`Idempotency-Key`):**
+     - `Idempotency-Key`: string unik (maksimal 128 karakter, misal UUID v4) per pengajuan booking baru. Request tanpa header, bernilai kosong, atau melebihi 128 karakter ditolak dengan HTTP `400 Bad Request` dan response envelope standar.
    - Aturan:
      - Hanya `student` aktif (`is_active = TRUE`) yang boleh mengajukan booking; `admin` dan `approver` ditolak (`403 Forbidden`).
      - Hanya ruangan aktif (`is_active = TRUE`) yang dapat dipesan.
      - Status awal selalu `pending` dan transaksi wajib membuat initial log di `booking_logs` secara atomik dengan locking baris ruangan (`SELECT ... FOR UPDATE`).
      - `pending` dan `approved` menahan slot; `rejected` dan `cancelled` tidak menahan slot.
      - Overlap: `existing.start_time < requested.end_time AND existing.end_time > requested.start_time`. Interval bersebelahan diperbolehkan.
-     - *(Rancangan Target Idempotency — Belum Diimplementasikan)*: Key diikat pada `(user_id, endpoint, idempotency_key)` dengan TTL **24 jam**. Jika key + `request_hash` (SHA-256 payload ternormalisasi) sama dengan operasi pertama yang sudah commit di `idempotency_keys`, server mengembalikan ulang status dan `response_body` yang tersimpan tanpa membuat baris booking baru. Jika key sama dipakai ulang dengan payload berbeda, server mengembalikan `409 Conflict`. Pembersihan key kedaluwarsa dilakukan secara sederhana saat ada request baru yang memeriksa key.
+     - Idempotency (`migrations/005`, tabel `idempotency_keys`): Key diikat pada `(user_id, endpoint, idempotency_key)` dengan TTL **24 jam**. Jika key + `request_hash` (SHA-256 payload ternormalisasi) sama dengan operasi pertama yang sudah commit di `idempotency_keys`, server mengembalikan ulang status (`201`) dan `response_body` yang tersimpan tanpa membuat baris booking baru. Jika key sama dipakai ulang dengan payload berbeda, server mengembalikan `409 Conflict`. Key yang sudah kedaluwarsa (`expires_at < NOW()`) dibersihkan/diperbarui secara aman saat ada request baru.
    - Pemetaan HTTP error:
-     - `201 Created`: booking berhasil dibuat dengan status `pending` (atau hasil *replay* idempotency yang valid setelah fitur idempotency diimplementasikan).
-     - `400 Bad Request`: JSON tidak valid, atau *(setelah fitur idempotency diterapkan)* header `Idempotency-Key` kosong/tidak dikirim.
+     - `201 Created`: booking berhasil dibuat dengan status `pending` (atau hasil *replay* idempotency yang valid).
+     - `400 Bad Request`: JSON tidak valid, atau header `Idempotency-Key` kosong/tidak dikirim/melebihi 128 karakter.
      - `403 Forbidden`: user nonaktif atau role bukan `student` (akses ditolak).
      - `404 Not Found`: user atau ruangan tidak ditemukan.
-     - `409 Conflict`: ruangan nonaktif, jadwal bertabrakan, atau *(rancangan target)* `Idempotency-Key` dipakai ulang dengan payload berbeda.
+     - `409 Conflict`: ruangan nonaktif, jadwal bertabrakan, atau `Idempotency-Key` dipakai ulang dengan payload berbeda.
      - `422 Unprocessable Entity`: validasi payload gagal (`user_id`/`room_id` invalid, `purpose` kosong, rentang waktu tidak valid termasuk zero timestamp).
 6. **`PATCH /bookings/:id/status`**
 
@@ -280,10 +280,9 @@ Jangan mengirim detail credential, `password_hash`, SQL mentah, stack trace, ata
      - `409 Conflict`: transisi status ilegal (termasuk mencoba mengubah status terminal `rejected`/`cancelled`).
      - `422 Unprocessable Entity`: `actor_id` atau nilai `status` tidak valid.
 
-### 5.3 Target Tahap Berikutnya & Future Scope Modul Bookings *(Belum Diimplementasikan)*
+### 5.3 Future Scope Modul Bookings *(Belum Diimplementasikan)*
 
-- **Prioritas Finalisasi Berikutnya — `Idempotency-Key` (PostgreSQL):** Header wajib `Idempotency-Key` pada `POST /bookings/` beserta tabel `idempotency_keys` (`migrations/005`, `UNIQUE (user_id, endpoint, idempotency_key)`, TTL 24 jam, tanpa Redis). Dikerjakan setelah modul Booking selesai diintegrasikan ke `main`; rancangan lengkap tersedia di `docs/ARCHITECTURE.md` Bagian 5.3.
-- **Future Scope — Authentication & Authorization Middleware:** Endpoint registrasi/login (JWT/session), middleware pembaca token yang menyuntikkan identitas aktor ke request context, serta API manajemen user dan penugasan `approver_rooms`.
+- **Future Scope — Registrasi/Login JWT & Manajemen User:** Endpoint registrasi/login berbasis JWT (menggantikan pembacaan `X-User-ID` di `middleware/auth.go`), serta API CRUD manajemen user dan penugasan `approver_rooms`.
 
 ## 6. Notifikasi asynchronous — rancangan, bukan endpoint aktif *(Future Scope)*
 
