@@ -8,7 +8,7 @@ CampusSpace merupakan layanan backend REST API yang dirancang untuk membantu civ
 
 **Alasan pemilihan project:** Peminjaman ruangan dan laboratorium kampus yang dilakukan secara manual atau terpisah antarunit sering menimbulkan benturan jadwal (*double booking*), informasi ketersediaan yang tidak real-time, proses persetujuan yang tidak terpusat, ketiadaan *audit trail*, serta hak akses yang tidak terkontrol. CampusSpace menjawab kebutuhan tersebut dengan backend terpusat berbasis Go, Fiber v2, dan PostgreSQL yang menerapkan transaksi ACID, row-level locking, RBAC bisnis, serta pencatatan `booking_logs`.
 
-**Alur sistem singkat:** Request HTTP masuk melalui layer `middleware` (`Recover`, `RequestID`, `Logger`) → `route` (`route/route.go` sebagai pintu tunggal menuju `route/room.go` dan `route/booking.go`) → `app/service` (validasi business rules & RBAC) → `app/repository` (query parameterized SQL & transaksi) → PostgreSQL.
+**Alur sistem singkat:** Request HTTP masuk melalui layer `middleware` (`Recover`, `RequestID`, `Logger`, serta `Authenticate` & `AuthorizeRoles`) → `route` (`route/route.go` sebagai satu-satunya pintu registrasi URL menuju `RoomRoute` di `route/room.go` dan `BookingRoute` di `route/booking.go`) → `app/service` (validasi business rules, RBAC detail, & SHA-256 `Idempotency-Key`) → `app/repository` (query parameterized SQL, locking, & transaksi atomik) → PostgreSQL.
 
 ## 2. Teknologi
 
@@ -41,35 +41,111 @@ CampusSpace merupakan layanan backend REST API yang dirancang untuk membantu civ
 - Mengelola akun pengguna dan penugasan ruangan *(target endpoint future scope)*.
 - Tidak diperbolehkan mengajukan, menyetujui, menolak, atau membatalkan reservasi.
 
-> **Catatan Autentikasi Saat Ini:** Middleware autentikasi dan otorisasi (`middleware/`) belum diimplementasikan. Untuk keperluan pengujian pada tahap integrasi Booking, identitas `user_id`/`actor_id` berasal dari `c.Locals("user_id")` atau *fallback* JSON payload sementara yang tidak aman untuk produksi.
+> **Mekanisme Autentikasi & Otorisasi Saat Ini:** Endpoint terproteksi diamankan oleh `middleware.Authenticate` (membaca header `X-User-ID`, memverifikasi akun aktif di PostgreSQL, dan menyimpan `user_id` serta `user_role` ke Fiber `Locals`) dan `middleware.AuthorizeRoles` (membatasi akses berdasarkan role `student`, `approver`, `admin`). Endpoint registrasi/login berbasis JWT masih menjadi *future scope*; saat nantinya ditingkatkan ke JWT, cukup mengganti pembacaan header di `middleware/auth.go` tanpa mengubah layer `route`, `service`, maupun `repository`.
 
 ## 4. Fitur Sistem dan Status Terkini
 
-### Sudah terintegrasi di `main` (`56a099e` — PR #23, #24, #26)
+### Fitur yang sudah diimplementasikan
 
-- **Health Check (`GET /`):** Pemeriksaan status layanan API dengan response envelope standar.
-- **CRUD Data Ruangan (`/rooms/*`):** `GET /rooms/`, `GET /rooms/:id`, `POST /rooms/`, `PUT /rooms/:id`, `DELETE /rooms/:id` (*soft delete* `is_active = false`).
+- **Health Check (`GET /`):** Pemeriksaan status layanan API dengan response envelope standar (publik).
+- **Middleware Aplikasi, Autentikasi, & Otorisasi (`middleware/`):**
+  - Middleware dasar di `middleware/middleware.go` (`Recover`, `RequestID`, `Logger`).
+  - Middleware autentikasi & RBAC di `middleware/auth.go` (`Authenticate` via header `X-User-ID` ke PostgreSQL & `AuthorizeRoles`).
+- **CRUD Data Ruangan (`/rooms/*`):**
+  - Publik: `GET /rooms/`, `GET /rooms/:id`.
+  - Khusus `admin`: `POST /rooms/`, `PUT /rooms/:id`, `DELETE /rooms/:id` (*soft delete* `is_active = false`).
 - **Modul Users & Bookings (`/bookings/*`):**
-  - Pengecekan ketersediaan ruangan (`GET /bookings/availability`).
-  - Pengajuan booking baru (`POST /bookings/`) dengan pencegahan *double booking* (`SELECT ... FOR UPDATE`) dan initial log atomik.
-  - Daftar, filter, detail (`updated_at`), dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs`).
-  - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC, kepemilikan student, dan penugasan `approver_rooms` (`migrations/004`).
-  - Wiring lengkap melalui satu pintu `route/route.go` (`RegisterRoutes`) & middleware dasar non-JWT `middleware/middleware.go` (`Recover`, `RequestID`, `Logger`), struktur testing terpisah (`tests/unit/service/` & `tests/integration/repository/` dengan pengaman `campus_space_test`), serta [docs/CampusSpace_Postman_Collection.json](docs/CampusSpace_Postman_Collection.json).
-  - *Sudah diverifikasi penuh:* `go build ./...`, `go vet ./...`, unit tests (`./tests/unit/...`), integration tests PostgreSQL (`./tests/integration/repository`), dan pengujian live end-to-end menggunakan Postman Collection.
-
-### Prioritas finalisasi fungsional berikutnya *(Rancangan Target)*
-
-- **`Idempotency-Key` pada `POST /bookings/`:** Menggunakan PostgreSQL (`idempotency_keys`, `migrations/005`, tanpa Redis) untuk mencegah booking ganda akibat *retry* request. *(Belum diimplementasikan).*
+  - Pengecekan ketersediaan ruangan (`GET /bookings/availability`, publik).
+  - Pengajuan booking baru (`POST /bookings/`, khusus `student` aktif) dengan pencegahan *double booking* (`SELECT ... FOR UPDATE`), initial log atomik, dan perlindungan **`Idempotency-Key`** (`migrations/005`, SHA-256 payload ternormalisasi, TTL 24 jam, replay `201`, payload mismatch `409`, tanpa header `400`).
+  - Daftar, filter, detail (`updated_at`), dan riwayat audit log (`GET /bookings/`, `GET /bookings/:id`, `GET /bookings/:id/logs` — wajib autentikasi).
+  - Persetujuan, penolakan, dan pembatalan (`PATCH /bookings/:id/status`) sesuai RBAC middleware (`student` & `approver`), kepemilikan student, dan penugasan `approver_rooms` (`migrations/004`).
+- **Satu Pintu Route & Struktur Testing Terpisah:**
+  - Seluruh URL dan middleware didaftarkan terpusat di `route/route.go` (`RegisterRoutes`), tanpa menggunakan layer/istilah `controller` atau `handler` (`RoomRoute` & `BookingRoute`).
+  - Unit tests di `tests/unit/middleware/` & `tests/unit/service/` serta integration tests PostgreSQL di `tests/integration/repository/` (dengan pengaman `campus_space_test`), dilengkapi [docs/CampusSpace_Postman_Collection.json](docs/CampusSpace_Postman_Collection.json).
 
 ### Pengembangan tambahan *(Future Scope — Di Luar Target Saat Ini)*
 
-- Registrasi, login, autentikasi (JWT/session), dan authorization middleware (`middleware/`).
+- Registrasi, login, dan manajemen sesi berbasis JWT/token kriptografis.
 - Endpoint CRUD manajemen user dan penugasan `approver_rooms`.
 - Notifikasi asynchronous menggunakan Transactional Outbox (`outbox_events`), Outbox Relay, Redis, Asynq, dan Notification Worker.
 
 ## 5. Rancangan Database
 
-Skema database aktual (`migrations/001`–`004` di `main`) terdiri dari lima tabel utama: `rooms`, `users`, `bookings`, `booking_logs`, dan `approver_rooms`:
+Skema database (`migrations/001`–`005`) terdiri dari enam tabel utama: `rooms`, `users`, `bookings`, `booking_logs`, `approver_rooms`, dan `idempotency_keys`.
+
+### Diagram ERD
+
+```mermaid
+erDiagram
+    USERS ||--o{ BOOKINGS : "mengajukan"
+    ROOMS ||--o{ BOOKINGS : "dipesan_pada"
+    BOOKINGS ||--o{ BOOKING_LOGS : "memiliki_riwayat"
+    USERS ||--o{ BOOKING_LOGS : "aktor_perubahan"
+    USERS ||--o{ APPROVER_ROOMS : "ditugaskan_sebagai_approver"
+    ROOMS ||--o{ APPROVER_ROOMS : "dikelola_oleh"
+    USERS ||--o{ IDEMPOTENCY_KEYS : "pemilik_key"
+
+    USERS {
+        bigserial id PK
+        varchar name
+        varchar email UK
+        text password_hash
+        varchar role
+        boolean is_active
+        timestamptz created_at
+    }
+
+    ROOMS {
+        bigserial id PK
+        varchar code UK
+        varchar name
+        varchar building
+        int capacity
+        boolean is_active
+        timestamptz created_at
+    }
+
+    BOOKINGS {
+        bigserial id PK
+        bigint user_id FK
+        bigint room_id FK
+        text purpose
+        timestamptz start_time
+        timestamptz end_time
+        varchar status
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BOOKING_LOGS {
+        bigserial id PK
+        bigint booking_id FK
+        bigint actor_id FK
+        varchar from_status
+        varchar to_status
+        text note
+        timestamptz created_at
+    }
+
+    APPROVER_ROOMS {
+        bigserial id PK
+        bigint approver_id FK
+        bigint room_id FK
+        timestamptz created_at
+    }
+
+    IDEMPOTENCY_KEYS {
+        bigserial id PK
+        bigint user_id FK
+        varchar endpoint
+        varchar idempotency_key
+        char request_hash
+        int response_status
+        jsonb response_body
+        timestamptz created_at
+        timestamptz expires_at
+    }
+```
 
 ### Tabel `rooms` (`migrations/001`)
 
@@ -130,9 +206,22 @@ Skema database aktual (`migrations/001`–`004` di `main`) terdiri dari lima tab
 | `room_id` | `BIGINT` | Foreign key ke `rooms(id)` |
 | `created_at` | `TIMESTAMPTZ` | Waktu penugasan (`UNIQUE (approver_id, room_id)`) |
 
-### Rancangan Tabel Tahap Berikutnya & Future Scope
+### Tabel `idempotency_keys` (`migrations/005`)
 
-- **`idempotency_keys` *(Prioritas Finalisasi Berikutnya — Belum Dimigrasi)*:** Kolom `id`, `user_id`, `endpoint`, `idempotency_key`, `request_hash` (SHA-256), `response_status`, `response_body`, `created_at`, `expires_at` (TTL 24 jam), dengan constraint `UNIQUE (user_id, endpoint, idempotency_key)`. Rancangan lengkap di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) Bagian 5.3.
+| Kolom | Tipe | Keterangan |
+| --- | --- | --- |
+| `id` | `BIGSERIAL` | Primary key |
+| `user_id` | `BIGINT` | Foreign key ke `users(id)` |
+| `endpoint` | `VARCHAR(100)` | Endpoint target (`POST /bookings/`) |
+| `idempotency_key` | `VARCHAR(128)` | Nilai header `Idempotency-Key` (`UNIQUE (user_id, endpoint, idempotency_key)`) |
+| `request_hash` | `CHAR(64)` | SHA-256 hex dari payload ternormalisasi |
+| `response_status` | `INT` | HTTP status code hasil eksekusi (`201`) |
+| `response_body` | `JSONB` | Body JSON response envelope untuk *replay* |
+| `created_at` | `TIMESTAMPTZ` | Waktu pembuatan key |
+| `expires_at` | `TIMESTAMPTZ` | Batas masa berlaku key (TTL 24 jam) |
+
+### Rancangan Tabel Future Scope
+
 - **`outbox_events` *(Future Scope)*:** Untuk pencatatan event notifikasi asynchronous.
 
 ## 6. Aturan Bisnis Reservasi
@@ -166,12 +255,21 @@ CampusSpace-Backend/
 │   ├── API_SPEC.md
 │   ├── ARCHITECTURE.md
 │   ├── CODING_STANDARDS.md
+│   ├── CampusSpace_Postman_Collection.json
+│   ├── FSD.md
 │   ├── SRS.md
+│   ├── SYSTEM_FLOW_AND_CODE_GUIDE.md
 │   └── WORKFLOW_AND_TASKS.md
 ├── helper/
 ├── middleware/
 ├── migrations/
 ├── route/
+├── tests/
+│   ├── integration/
+│   │   └── repository/
+│   └── unit/
+│       ├── middleware/
+│       └── service/
 ├── .env.example
 ├── .gitignore
 ├── AGENTS.md
@@ -183,11 +281,13 @@ CampusSpace-Backend/
 
 ### Dokumentasi Proyek
 
-- [docs/WORKFLOW_AND_TASKS.md](docs/WORKFLOW_AND_TASKS.md) — **Panduan kerja utama**, pembagian ownership final, kontrak paralel, urutan tugas Marsha/Robithoh/Arvi, dan aturan Git/`stash@{0}`.
-- [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) — Konvensi Go, kontrak interface, keamanan DB test, dan aturan kualitas.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Arsitektur Clean Architecture Modul 4, skema database, locking, dan rancangan `Idempotency-Key`.
-- [docs/API_SPEC.md](docs/API_SPEC.md) — Spesifikasi endpoint REST API, request/response, dan pemetaan HTTP status code.
+- [docs/SYSTEM_FLOW_AND_CODE_GUIDE.md](docs/SYSTEM_FLOW_AND_CODE_GUIDE.md) — **Panduan penguasaan sistem & bedah kode lengkap** (alasan pemilihan proyek, alur request ujung-ke-ujung, dan contoh kode tiap layer).
+- [docs/FSD.md](docs/FSD.md) — *Functional Specification Document* (matriks RBAC, alur fungsional, *sequence diagram*, dan *state machine* status).
 - [docs/SRS.md](docs/SRS.md) — *Software Requirements Specification* (`FR-01`..`FR-13`, `NFR-01`..`NFR-07`, kriteria penerimaan).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Arsitektur Clean Architecture Modul 4, skema database, locking, dan `Idempotency-Key`.
+- [docs/API_SPEC.md](docs/API_SPEC.md) — Spesifikasi endpoint REST API, request/response, dan pemetaan HTTP status code.
+- [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) — Konvensi Go, kontrak interface, keamanan DB test, dan aturan kualitas.
+- [docs/WORKFLOW_AND_TASKS.md](docs/WORKFLOW_AND_TASKS.md) — Panduan kerja tim, pembagian ownership, kontrak paralel, dan aturan Git.
 
 ## 8. Arsitektur Project (Clean Architecture Modul 4)
 
@@ -196,9 +296,10 @@ CampusSpace-Backend/
 - **`app/service`:** Alur aplikasi, validasi, dan business rules.
 - **`config`:** Pembacaan konfigurasi aplikasi dan database dari environment.
 - **`database`:** Koneksi PostgreSQL (`pgx/v5/stdlib`) dan connection pool.
-- **`helper`:** Placeholder fungsi bantuan lintas package.
-- **`middleware`:** Placeholder middleware aplikasi *(future scope auth/RBAC)*.
-- **`route`:** Pendaftaran endpoint Fiber dan pemetaan HTTP request/error ke service.
+- **`helper`:** Pembungkus response JSON standar (`helper.Success` & `helper.Error` di `helper/response.go`).
+- **`middleware`:** Middleware aplikasi (`Recover`, `RequestID`, `Logger` di `middleware.go`) serta autentikasi `X-User-ID` dan otorisasi RBAC (`Authenticate`, `AuthorizeRoles` di `auth.go`).
+- **`route`:** Satu pintu registrasi seluruh URL & middleware di `route/route.go` serta eksekutor HTTP `RoomRoute` (`route/room.go`) dan `BookingRoute` (`route/booking.go`).
+- **`tests`:** Pengujian terpisah antara `tests/unit/` (tanpa DB) dan `tests/integration/repository/` (PostgreSQL `campus_space_test`).
 - **`main.go`:** Dependency wiring dan entry point server.
 
 ## 9. Menjalankan Project dan Pengujian
@@ -222,13 +323,14 @@ Siapkan database PostgreSQL (`campus_space` untuk development dan `campus_space_
 - `DB_NAME` (default `campus_space`)
 - `DB_SSLMODE` (default `disable`)
 
-Terapkan seluruh migration SQL (`001`–`004`) ke database yang sesuai via `psql`:
+Terapkan seluruh migration SQL (`001`–`005`) ke database yang sesuai via `psql`:
 
 ```bash
 psql -U postgres -d campus_space -f migrations/001_create_rooms_table.sql
 psql -U postgres -d campus_space -f migrations/002_create_users_table.sql
 psql -U postgres -d campus_space -f migrations/003_create_bookings_and_logs_table.sql
 psql -U postgres -d campus_space -f migrations/004_create_approver_rooms_table.sql
+psql -U postgres -d campus_space -f migrations/005_create_idempotency_keys_table.sql
 ```
 
 Jalankan server:
@@ -269,7 +371,7 @@ TEST_DB_NAME=campus_space_test go test -tags=integration -count=1 -v ./tests/int
 | Struktur project Go/Fiber, `config`, koneksi PostgreSQL (`pgx/v5/stdlib`), Health check `GET /` | Terintegrasi di `main` |
 | CRUD Rooms (`/rooms/*`, `migrations/001`, soft delete) | Terintegrasi di `main` |
 | Modul Booking & User (`migrations/002`–`004`, model, repo + `openSafeTestDB`, service RBAC, route, wiring `main.go`, Postman Collection) | Terintegrasi di `main` (PR #23, #24, #26) — terverifikasi unit, integration DB, & live Postman |
-| Satu pintu registrasi `route/route.go` & middleware dasar non-JWT (`middleware/middleware.go`) | Terintegrasi di `main` (PR #29: `Recover`, `RequestID`, `Logger`; Auth JWT tetap future scope) |
+| Satu pintu registrasi `route/route.go` & middleware (`Recover`, `RequestID`, `Logger`, `Authenticate` `X-User-ID`, `AuthorizeRoles`) | Sudah diimplementasikan & lulus unit test (`tests/unit/middleware/`) |
 | Migrasi struktur folder testing ke `tests/unit/` & `tests/integration/` | Terintegrasi di `main` (PR #28 `tests/integration/repository/` & PR #30 `tests/unit/service/`) |
-| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Diimplementasikan di `dev/arvi` (PostgreSQL + SHA-256 + TTL 24 jam + replay `201` / mismatch `409` / missing `400`) |
-| Auth/JWT, middleware token, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |
+| `Idempotency-Key` (`idempotency_keys`, `migrations/005`) | Sudah diimplementasikan (PostgreSQL + SHA-256 + TTL 24 jam + replay `201` / mismatch `409` / missing `400`) |
+| Registrasi/Login JWT, User CRUD API, Transactional Outbox, Redis, Asynq, Worker | Future scope *(di luar target saat ini)* |
